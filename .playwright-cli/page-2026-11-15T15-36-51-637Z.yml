@@ -1,0 +1,7 @@
+- generic [active] [ref=f1e1]:
+  - status "Carregando" [ref=f1e2]:
+    - complementary [ref=f1e3]
+    - generic [ref=f1e14]:
+      - banner [ref=f1e15]
+      - main [ref=f1e18]
+  - region "Notifications alt+T"

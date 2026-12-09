@@ -1,0 +1,136 @@
+- generic [active] [ref=f1e1]:
+  - generic [ref=f1e25]:
+    - generic [ref=f1e28]:
+      - link "Subli AI" [ref=f1e30] [cursor=pointer]:
+        - /url: /hub
+      - generic [ref=f1e35]:
+        - list [ref=f1e38]:
+          - listitem [ref=f1e39]:
+            - link "Início" [ref=f1e40] [cursor=pointer]:
+              - /url: /hub
+        - generic [ref=f1e45]:
+          - generic [ref=f1e46]: Criação
+          - list [ref=f1e48]:
+            - listitem [ref=f1e49]:
+              - link "Criador" [ref=f1e50] [cursor=pointer]:
+                - /url: /creator
+            - listitem [ref=f1e55]:
+              - link "Extrator Mais usado" [ref=f1e56] [cursor=pointer]:
+                - /url: /extractor
+                - generic [ref=f1e60]: Extrator
+                - img "Mais usado" [ref=f1e61]
+            - listitem [ref=f1e63]:
+              - link "Mockups 3D" [ref=f1e64] [cursor=pointer]:
+                - /url: /mockups-studio
+            - listitem [ref=f1e69]:
+              - link "Criador de Fontes" [ref=f1e70] [cursor=pointer]:
+                - /url: /font-creator
+        - generic [ref=f1e75]:
+          - generic [ref=f1e76]: Edição de Imagem
+          - list [ref=f1e78]:
+            - listitem [ref=f1e79]:
+              - link "Vetorizador" [ref=f1e80] [cursor=pointer]:
+                - /url: /vectorizer
+            - listitem [ref=f1e85]:
+              - link "Upscaler" [ref=f1e86] [cursor=pointer]:
+                - /url: /upscaler
+            - listitem [ref=f1e91]:
+              - link "Fundo Mágico" [ref=f1e92] [cursor=pointer]:
+                - /url: /magic-background
+            - listitem [ref=f1e97]:
+              - link "Gerador de Imagens" [ref=f1e98] [cursor=pointer]:
+                - /url: /image-generator
+        - generic [ref=f1e103]:
+          - generic [ref=f1e104]: Descoberta & Recursos
+          - list [ref=f1e106]:
+            - listitem [ref=f1e107]:
+              - link "Procurador de Fontes" [ref=f1e108] [cursor=pointer]:
+                - /url: /font-finder
+            - listitem [ref=f1e113]:
+              - link "Biblioteca" [ref=f1e114] [cursor=pointer]:
+                - /url: /library?estante=comunidade
+      - generic [ref=f1e119]:
+        - generic [ref=f1e120]:
+          - generic [ref=f1e121]: 3 artes de presente hoje
+          - link "Ver planos" [ref=f1e124] [cursor=pointer]:
+            - /url: /billing#planos
+        - list [ref=f1e125]:
+          - listitem [ref=f1e126]:
+            - link "Central de ajuda" [ref=f1e127] [cursor=pointer]:
+              - /url: /help
+          - listitem [ref=f1e131]:
+            - link "Planos e créditos" [ref=f1e132] [cursor=pointer]:
+              - /url: /billing
+          - listitem [ref=f1e136]:
+            - link "Configurações" [ref=f1e137] [cursor=pointer]:
+              - /url: /settings
+          - listitem [ref=f1e141]:
+            - button "Instalar app" [ref=f1e142] [cursor=pointer]
+            - button "Não mostrar mais" [ref=f1e146] [cursor=pointer]
+          - listitem [ref=f1e149]:
+            - button "Sair" [ref=f1e150] [cursor=pointer]
+        - generic [ref=f1e154]:
+          - tablist "Idioma" [ref=f1e156]:
+            - tab "PT" [selected] [ref=f1e157] [cursor=pointer]
+            - tab "EN" [ref=f1e158] [cursor=pointer]
+            - tab "ES" [ref=f1e159] [cursor=pointer]
+          - button "Modo claro" [ref=f1e160] [cursor=pointer]
+    - main [ref=f1e161]:
+      - generic [ref=f1e162]:
+        - button "Abrir ou fechar a barra lateral" [ref=f1e163] [cursor=pointer]
+        - button "Avisos, 1 não lido" [ref=f1e166] [cursor=pointer]:
+          - generic [aria-hidden]: "1"
+      - generic [ref=f1e173]:
+        - generic [ref=f1e174]:
+          - generic [ref=f1e175]:
+            - generic "Editor 2D" [ref=f1e176]
+            - generic: Arraste uma imagem pro molde ou use os botões do canto
+            - generic [ref=f1e177]:
+              - button "Desfazer (Ctrl+Z)" [disabled]
+              - button "Refazer (Ctrl+Shift+Z)" [disabled]
+              - button "Afastar" [ref=f1e179]
+              - button "100%" [ref=f1e182]
+              - button "Aproximar" [ref=f1e183]
+              - button "Ver o molde inteiro" [ref=f1e186]
+              - button "Atalhos" [ref=f1e190]
+          - generic [ref=f1e193]:
+            - button "Camiseta gola redonda" [ref=f1e194]
+            - navigation [ref=f1e199]:
+              - button "Importar imagem" [ref=f1e200]
+              - button "Importar da sua biblioteca" [ref=f1e203]
+              - button "Cores" [ref=f1e206]
+          - button "Limpar" [disabled]
+        - separator [ref=f1e208]
+        - generic [ref=f1e212]:
+          - generic [ref=f1e214]:
+            - status:
+              - generic:
+                - paragraph: Preparando a peça
+                - progressbar
+                - list:
+                  - listitem:
+                    - generic: Modelo
+                    - generic: pronto
+                  - listitem:
+                    - generic: Tecido
+                    - generic: pronto
+                  - listitem:
+                    - generic: Física
+                    - generic: carregando
+                  - listitem:
+                    - generic: Materiais
+                    - generic: pronto
+          - generic [ref=f1e218]:
+            - generic [ref=f1e219]:
+              - button "Cenário" [ref=f1e220]
+              - button "Compartilhar" [ref=f1e224]
+              - button "Vídeo 360°" [disabled]
+              - button "Fotos" [disabled] [ref=f1e228]
+            - generic:
+              - button "Destaque" [pressed]
+              - button "3/4 frontal"
+              - button "Lateral"
+              - button "Costas"
+              - button "Detalhe"
+              - button "Câmera travada" [pressed]
+  - region "Notifications alt+T"

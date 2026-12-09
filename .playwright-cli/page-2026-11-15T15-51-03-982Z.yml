@@ -1,0 +1,191 @@
+- generic:
+  - generic [aria-hidden]:
+    - generic:
+      - generic:
+        - generic:
+          - generic:
+            - link:
+              - /url: /hub
+              - generic: Subli AI
+          - generic:
+            - generic:
+              - generic:
+                - list:
+                  - listitem:
+                    - link:
+                      - /url: /hub
+                      - generic: Início
+            - generic:
+              - generic: Criação
+              - generic:
+                - list:
+                  - listitem:
+                    - link:
+                      - /url: /creator
+                      - generic: Criador
+                  - listitem:
+                    - link:
+                      - /url: /extractor
+                      - generic: Extrator
+                  - listitem:
+                    - link:
+                      - /url: /mockups-studio
+                      - generic: Mockups 3D
+                  - listitem:
+                    - link:
+                      - /url: /font-creator
+                      - generic: Criador de Fontes
+            - generic:
+              - generic: Edição de Imagem
+              - generic:
+                - list:
+                  - listitem:
+                    - link:
+                      - /url: /vectorizer
+                      - generic: Vetorizador
+                  - listitem:
+                    - link:
+                      - /url: /upscaler
+                      - generic: Upscaler
+                  - listitem:
+                    - link:
+                      - /url: /magic-background
+                      - generic: Fundo Mágico
+                  - listitem:
+                    - link:
+                      - /url: /image-generator
+                      - generic: Gerador de Imagens
+            - generic:
+              - generic: Descoberta & Recursos
+              - generic:
+                - list:
+                  - listitem:
+                    - link:
+                      - /url: /font-finder
+                      - generic: Procurador de Fontes
+                  - listitem:
+                    - link:
+                      - /url: /library?estante=comunidade
+                      - generic: Biblioteca
+          - generic:
+            - generic:
+              - generic: 3 artes de presente hoje
+              - link:
+                - /url: /billing#planos
+                - text: Ver planos
+            - list:
+              - listitem:
+                - link:
+                  - /url: /help
+                  - generic: Central de ajuda
+              - listitem:
+                - link:
+                  - /url: /billing
+                  - generic: Planos e créditos
+              - listitem:
+                - link:
+                  - /url: /settings
+                  - generic: Configurações
+              - listitem:
+                - button:
+                  - generic: Instalar app
+                - button
+              - listitem:
+                - button:
+                  - generic: Sair
+            - generic:
+              - generic:
+                - tablist:
+                  - tab [selected]: PT
+                  - tab: EN
+                  - tab: ES
+              - button
+    - main:
+      - generic:
+        - button:
+          - generic: Abrir ou fechar a barra lateral
+        - generic:
+          - button:
+            - generic [aria-hidden]: "1"
+      - generic:
+        - generic:
+          - generic:
+            - generic:
+              - generic:
+                - generic:
+                  - generic:
+                    - generic: Arraste uma imagem pro molde ou use os botões do canto
+                    - generic:
+                      - button [disabled]
+                      - button [disabled]
+                      - button
+                      - button: 100%
+                      - button
+                      - button
+                      - button
+                  - generic:
+                    - button:
+                      - generic: Camiseta gola redonda
+                    - generic:
+                      - navigation:
+                        - button
+                        - button
+                        - button
+                  - button [disabled]: Limpar
+                - separator
+                - generic:
+                  - generic:
+                    - generic:
+                      - generic:
+                        - status [aria-hidden]:
+                          - generic:
+                            - paragraph: Preparando a peça
+                            - progressbar
+                            - list:
+                              - listitem:
+                                - generic: Modelo
+                                - generic: pronto
+                              - listitem:
+                                - generic: Tecido
+                                - generic: pronto
+                              - listitem:
+                                - generic: Física
+                                - generic: pronto
+                              - listitem:
+                                - generic: Materiais
+                                - generic: pronto
+                        - generic: Clique e arraste para girar a peça
+                    - generic:
+                      - generic:
+                        - button:
+                          - generic: Cenário
+                        - button:
+                          - generic: Compartilhar
+                        - button:
+                          - generic: Vídeo 360°
+                        - button:
+                          - generic: Fotos
+                      - generic:
+                        - button [pressed]: Destaque
+                        - button: 3/4 frontal
+                        - button: Lateral
+                        - button: Costas
+                        - button: Detalhe
+                        - button [pressed]
+  - region "Notifications alt+T"
+  - dialog [ref=e29]:
+    - generic [ref=e30]:
+      - img "Paninho, o mascote do Subli AI" [ref=e31]
+      - generic [ref=e32]: Falta só um passo
+      - heading "Sua próxima arte sai pronta em minutos" [level=2] [ref=e33]
+      - paragraph [ref=e34]: Assine um plano e libere todas as ferramentas pra entregar mais, em menos tempo.
+    - list [ref=e35]:
+      - listitem [ref=e36]: Extraia cada arte da foto, separada e em alta
+      - listitem [ref=e40]: Vetorize, amplie até 4K e remova fundos
+      - listitem [ref=e44]: Estampe seus mockups 3D e gere imagens com IA
+    - generic [ref=e48]:
+      - link "Ver planos e adquirir créditos" [ref=e49] [cursor=pointer]:
+        - /url: /billing#planos
+      - button "Agora não" [active] [ref=e50] [cursor=pointer]
+      - paragraph [ref=e51]: Sem fidelidade · cancele quando quiser
+    - button "Fechar" [ref=e52] [cursor=pointer]

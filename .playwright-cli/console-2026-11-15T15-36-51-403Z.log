@@ -1,0 +1,7 @@
+[     253ms] [INFO] Banner not shown: beforeinstallpromptevent.preventDefault() called. The page must call beforeinstallpromptevent.prompt() to show the banner. @ https://subliai.com/mockups-studio:0
+[   14505ms] [WARNING] THREE.Clock: This module has been deprecated. Please use THREE.Timer instead. @ https://subliai.com/assets/scene-H1wrhtu2.js:1
+[   15120ms] [WARNING] THREE.WebGLProgram: Program Info Log: (210,91-147): warning X4122: sum of 0.996094 and -2.98545e-017 cannot be represented accurately in double precision
+(209,41-69): warning X4122: sum of 1 and -1.49272e-017 cannot be represented accurately in double precision
+(210,92-120): warning X4122: sum of 1 and -1.49272e-017 cannot be represented accurately in double precision
+(209,41-69): warning X4122: sum of 1 and -1.66644e-018 cannot be represented accurately in double precision
+(210,92-120): warning X4122: sum of 1 and -1.66644e-018 cannot be represented accurately in double precision @ https://subliai.com/assets/scene-H1wrhtu2.js:1

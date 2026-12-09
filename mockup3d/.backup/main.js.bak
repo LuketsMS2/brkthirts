@@ -1,0 +1,1528 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import JSZip from 'jszip';
+import { computePrintCoords, FIT, lookup } from './unwrap.js';
+import { computeUvPanels, UV_PANEL } from './uvpanels.js';
+import { FABRIC_LABELS, weaveTile, tileFromImage } from './fabrics.js';
+// Canvas per pattern piece, with the same aspect as the production pattern files
+// (150 dpi: front 3219x4311, back 3219x4665, sleeves 2835x3632, collar 3071x834), so a
+// pattern file dropped in as "cover" lands exactly where it does on the garment.
+// "Left"/"right" are the wearer's: Manga E is on the viewer's right in the front view.
+const PARTS = [
+  { key: 'front', label: 'Frente', w: 1529, h: 2048 },
+  { key: 'back', label: 'Costas', w: 1413, h: 2048 },
+  { key: 'sleeve_left', label: 'Manga E', w: 1599, h: 2048 },
+  { key: 'sleeve_right', label: 'Manga D', w: 1599, h: 2048 },
+  { key: 'collar', label: 'Gola', w: 2048, h: 556 },
+];
+// Built-in garments. The quarter-zip has UVs laid out per sewing piece (uvpanels.js); the
+// long-sleeve v01 has no usable UVs and is unwrapped by calibrated projection (unwrap.js).
+const MODELS = {
+  quarterZip: { label: 'Quarter-zip (UV por peça)', url: '/models/quarter-zip.glb' },
+  v01: { label: 'Manga longa v01 (projeção)', url: '/models/v01-opt.glb' },
+};
+const DEFAULT_MODEL = MODELS.quarterZip.url;
+// Pattern canvas aspects (width / height) used to fit UV pieces without distortion.
+const UV_ASPECTS = Object.fromEntries(PARTS.map((p) => [{ sleeve_left: 'sleeveLeft', sleeve_right: 'sleeveRight' }[p.key] ?? p.key, p.w / p.h]));
+
+// Camera presets: direction from the target, distance factor and target height offset
+// (both relative to the model height).
+const PRESETS = {
+  hero: { label: 'Destaque', dir: [0, 0.03, 1], dist: 1, lift: 0 },
+  chest: { label: 'Peito', dir: [0, 0.05, 1], dist: 0.62, lift: 0.14 },
+  side: { label: 'Lado', dir: [1, 0.03, 0], dist: 1, lift: 0 },
+  back: { label: 'Costas', dir: [0, 0.03, -1], dist: 1, lift: 0 },
+  low: { label: 'De baixo', dir: [0, -0.4, 1], dist: 1.05, lift: 0.04 },
+  threeq: { label: '3/4', dir: [0.75, 0.12, 0.85], dist: 1, lift: 0 },
+  backThreeq: { label: '3/4 costas', dir: [-0.75, 0.12, -0.85], dist: 1, lift: 0 },
+  detail: { label: 'Detalhe', dir: [0.45, 0.18, 0.8], dist: 0.48, lift: 0.16 },
+};
+const FORMATS = { square: [1600, 1600], wide: [1920, 1080], mobile: [1080, 1920] };
+const VIDEO_FORMATS = { square: [1080, 1080], wide: [1280, 720], mobile: [720, 1280] };
+
+// ---------- Renderer / scene ----------
+const container = document.getElementById('viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+// Neutral (Khronos PBR Neutral) keeps the picked fabric colors; ACES shifted and desaturated them.
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const bgColor = new THREE.Color('#121214');
+let bgImage = null;
+scene.background = bgColor;
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+camera.position.set(0, 0.1, 3.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 0);
+controls.enableDamping = true;
+controls.minDistance = 0.8;
+controls.maxDistance = 7;
+
+// Light levels are balanced so a front-facing panel renders close to the picked color
+// (total irradiance ~1); stronger lights washed every color out.
+scene.environmentIntensity = 0.55;
+const key = new THREE.DirectionalLight(0xffffff, 0.9);
+key.position.set(2, 3, 3);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.radius = 6;
+key.shadow.bias = -0.0005;
+scene.add(key);
+const rim = new THREE.DirectionalLight(0xffffff, 0.3);
+rim.position.set(-3, 2, -3);
+scene.add(rim);
+const hemi = new THREE.HemisphereLight(0xffffff, 0x99928a, 0.15);
+scene.add(hemi);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.ShadowMaterial({ opacity: 0.18 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// The model sits inside a rig so motion modes never fight with the model's own fit transform.
+const rig = new THREE.Group();
+scene.add(rig);
+
+// Floating dust particles around the garment.
+const particles = (() => {
+  const count = 350, pos = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    pos[i * 3] = (Math.random() - 0.5) * 4;
+    pos[i * 3 + 1] = Math.random() * 3.2;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * 4;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.012, color: 0xffffff, transparent: true, opacity: 0.7, depthWrite: false }));
+  pts.visible = false;
+  scene.add(pts);
+  return pts;
+})();
+
+// ---------- Fabric material ----------
+function makeKnitNormalMap() {
+  // Small tileable jersey-knit height pattern converted to a normal map.
+  const n = 256, c = document.createElement('canvas');
+  c.width = c.height = n;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(n, n);
+  const h = (x, y) => {
+    const loop = Math.abs(Math.sin((x / n) * Math.PI * 64)) * 0.6 + Math.abs(Math.sin((y / n) * Math.PI * 48 + (x % 8 < 4 ? 0.8 : 0))) * 0.4;
+    return loop + (Math.sin(x * 12.9898 + y * 78.233) * 43758.5453 % 1) * 0.15;
+  };
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const dx = h((x + 1) % n, y) - h((x - 1 + n) % n, y);
+    const dy = h(x, (y + 1) % n) - h(x, (y - 1 + n) % n);
+    const v = new THREE.Vector3(-dx, -dy, 2).normalize();
+    const i = (y * n + x) * 4;
+    img.data[i] = (v.x * 0.5 + 0.5) * 255;
+    img.data[i + 1] = (v.y * 0.5 + 0.5) * 255;
+    img.data[i + 2] = (v.z * 0.5 + 0.5) * 255;
+    img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(30, 30);
+  return t;
+}
+const knitNormal = makeKnitNormalMap();
+
+const state = {
+  fabricColor: '#f4f4f2', collarColor: '#f4f4f2',
+  motion: 'static', speed: 1, panel: 'front', recording: null,
+};
+const parts = {};
+
+// Shared by every fabric material: cloth sway in the vertex shader and inner color
+// on back faces. Sway reads the undisplaced position, so prints stay glued to the cloth.
+const fabricUniforms = {
+  uTime: { value: 0 },
+  uSway: { value: 0.35 },
+  uSwayTop: { value: 0.9 },
+  uSwayRange: { value: 1 },
+  uInner: { value: new THREE.Color('#dcdad6') },
+};
+
+function patchFabric(shader, projectBody) {
+  Object.assign(shader.uniforms, fabricUniforms);
+  shader.vertexShader = `
+    uniform float uTime, uSway, uSwayTop, uSwayRange;
+    varying vec3 vObjPos;
+    varying vec3 vObjNormal;
+  ` + shader.vertexShader.replace('#include <begin_vertex>', `
+    #include <begin_vertex>
+    vObjPos = position;
+    vObjNormal = normal;
+    float hang = clamp((uSwayTop - position.y) / uSwayRange, 0.0, 1.0);
+    float amp = uSway * uSwayRange * 0.035 * hang * hang;
+    transformed.x += amp * sin(uTime * 1.3 + position.y * 25.0);
+    transformed.z += amp * 1.4 * sin(uTime * 1.7 + position.x * 18.0 + position.y * 12.0);
+  `);
+  shader.fragmentShader = `
+    uniform vec3 uInner;
+    varying vec3 vObjPos;
+    varying vec3 vObjNormal;
+  ` + shader.fragmentShader.replace('#include <map_fragment>', `
+    bool studioKeepBack = false;
+    ${projectBody ?? '#include <map_fragment>'}
+    if (!gl_FrontFacing && !studioKeepBack) diffuseColor.rgb = uInner;
+  `);
+}
+
+function makeFabric(map) {
+  const m = new THREE.MeshPhysicalMaterial({
+    map,
+    roughness: 0.88,
+    metalness: 0,
+    // Cotton barely reflects; the default specular added a grey veil over dark colors.
+    specularIntensity: 0.35,
+    // A full white sheen washed dark fabrics out to grey; keep just a soft rim.
+    sheen: 0.2,
+    sheenRoughness: 0.8,
+    sheenColor: new THREE.Color(0xffffff),
+    normalMap: knitNormal,
+    normalScale: new THREE.Vector2(0.35, 0.35),
+    side: THREE.DoubleSide,
+  });
+  m.onBeforeCompile = (shader) => patchFabric(shader);
+  return m;
+}
+
+for (const p of PARTS) {
+  const canvas = document.createElement('canvas');
+  canvas.width = p.w;
+  canvas.height = p.h;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  parts[p.key] = { ...p, canvas, tex, layers: [], sel: null, material: makeFabric(tex) };
+}
+const plainMat = makeFabric(null);
+
+// Single-mesh shirts (like the default model) have no per-panel UVs, so unwrap.js gives
+// every vertex its pattern piece and position on that piece (aPrint); the shader just
+// samples the matching canvas. Outside a piece's artwork the plain fabric color shows.
+const projUniforms = {
+  uFront: { value: parts.front.tex },
+  uBack: { value: parts.back.tex },
+  uSleeveL: { value: parts.sleeve_left.tex },
+  uSleeveR: { value: parts.sleeve_right.tex },
+  uCollarTex: { value: parts.collar.tex },
+  uCollarInner: { value: FIT.collarStrip.innerOffset / FIT.collarStrip.h },
+  uFabric: { value: new THREE.Color(state.fabricColor) },
+  // Rib cuffs are always black, not printed.
+  uCuff: { value: new THREE.Color('#111111') },
+  uCuffTop: { value: -1 },
+};
+// Shared fragment declarations for the printed materials: pattern canvases.
+const PRINT_GLSL = `
+    uniform sampler2D uFront, uBack, uSleeveL, uSleeveR, uCollarTex;
+    uniform float uCollarInner, uCuffTop;
+    uniform vec3 uFabric, uCuff;
+    varying vec3 vObjPos;
+    varying vec3 vObjNormal;
+
+`;
+
+const projectedMat = makeFabric(null);
+projectedMat.defines = { USE_UV: '' };
+projectedMat.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, projUniforms);
+  // Region boundaries are evaluated per pixel with the same curves as unwrap.js, and each
+  // one is blended over about a pixel (fwidth), so seams are smooth, anti-aliased lines
+  // instead of following the triangles of the mesh.
+  const f = (v) => v.toFixed(5);
+  const C = FIT.collar;
+  patchFabric(shader, `
+    vec3 op = vObjPos;
+
+    // Front / back: continuous signed distance to the side seam.
+    vec4 cFront = texture2D(uFront, vTorso.xy);
+    vec4 cBack = texture2D(uBack, vTorso.zw);
+    float aaSeam = max(fwidth(vSeam), 1e-5);
+    vec4 tc = mix(cBack, cFront, smoothstep(-aaSeam, aaSeam, vSeam));
+
+    // Sleeves (with the rib cuff below the cuff line) beyond the armhole curve.
+    float armT = clamp((op.y - ${f(FIT.armpit.y)}) / ${f(FIT.shoulder.y - FIT.armpit.y)}, 0.0, 1.0);
+    float dSleeve = abs(op.x) - (${f(FIT.armpit.x)} + ${f(FIT.shoulder.x - FIT.armpit.x)} * pow(armT, 1.5));
+    vec4 cSleeve = op.x > 0.0 ? texture2D(uSleeveL, vSleeve) : texture2D(uSleeveR, vSleeve);
+    float dCuff = dot(vec2(op.y - ${f(FIT.cuffSeam.y)}, op.z - ${f(FIT.cuffSeam.z)}), normalize(vec2(${f(FIT.cuffSeam.normal[1])}, ${f(FIT.cuffSeam.normal[2])})));
+    float aaCuff = max(fwidth(dCuff), 1e-5);
+    cSleeve = mix(vec4(uCuff, 1.0), cSleeve, smoothstep(-aaCuff, aaCuff, dCuff));
+    float aaSleeve = max(fwidth(dSleeve), 1e-5);
+    tc = mix(tc, cSleeve, smoothstep(-aaSleeve, aaSleeve, dSleeve));
+
+    // Standing collar: above the neck seam and inside the neck footprint. Outer strip
+    // outside, inner strip (lower in the file) inside.
+    float front01 = (1.0 - cos(atan(op.x, -(op.z - ${f(C.cz)})))) * 0.5;
+    float dNeck = op.y - mix(${f(C.seamBack)}, ${f(C.seamFront)}, front01);
+    float dRing = 1.15 - (pow(op.x / ${f(C.rx)}, 2.0) + pow((op.z - ${f(C.cz)}) / ${f(C.rz)}, 2.0));
+    float aaNeck = max(fwidth(dNeck), 1e-5), aaRing = max(fwidth(dRing), 1e-5);
+    float collarMask = smoothstep(-aaNeck, aaNeck, dNeck) * smoothstep(-aaRing, aaRing, dRing);
+    vec2 pc = vCollar;
+    if (!gl_FrontFacing) pc.y -= uCollarInner;
+    vec4 cCollar = texture2D(uCollarTex, pc);
+    // Collar strips show plain fabric outside their shape; body pieces bleed their edge
+    // pixels past the pattern (clamp-to-edge), like real sublimation files.
+    if (any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)))) cCollar = vec4(uFabric, 1.0);
+    tc = mix(tc, cCollar, collarMask);
+    studioKeepBack = collarMask > 0.5;
+
+    diffuseColor *= tc;
+  `);
+  shader.vertexShader = `
+    attribute vec4 aTorso;
+    attribute vec2 aSleeve;
+    attribute vec2 aCollar;
+    attribute float aSeam;
+    varying vec4 vTorso;
+    varying vec2 vSleeve;
+    varying vec2 vCollar;
+    varying float vSeam;
+  ` + shader.vertexShader.replace('vObjNormal = normal;', 'vObjNormal = normal;\n    vTorso = aTorso;\n    vSleeve = aSleeve;\n    vCollar = aCollar;\n    vSeam = aSeam;');
+  shader.fragmentShader = `
+    varying vec4 vTorso;
+    varying vec2 vSleeve;
+    varying vec2 vCollar;
+    varying float vSeam;
+  ` + PRINT_GLSL + shader.fragmentShader.replace(/varying vec3 vObjPos;\s*varying vec3 vObjNormal;/, '');
+};
+
+// Models whose UVs are laid out as sewing pieces (see uvpanels.js): each vertex carries its
+// pattern canvas and coordinates, so seams are the model's real seams.
+const uvMat = makeFabric(null);
+uvMat.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, projUniforms);
+  patchFabric(shader, `
+    int panel = int(vUvPanel + 0.5);
+    vec2 pc = vPC;
+    vec4 tc;
+    if (panel == ${UV_PANEL.front}) tc = texture2D(uFront, pc);
+    else if (panel == ${UV_PANEL.back}) tc = texture2D(uBack, pc);
+    else if (panel == ${UV_PANEL.sleeveLeft} || panel == ${UV_PANEL.sleeveRight}) {
+      tc = panel == ${UV_PANEL.sleeveLeft} ? texture2D(uSleeveL, pc) : texture2D(uSleeveR, pc);
+      // Rib cuff at the end of the sleeve: solid black, cut per pixel (anti-aliased).
+      float dCuffQ = vObjPos.y - uCuffTop;
+      float aaQ = max(fwidth(dCuffQ), 1e-5);
+      float cuffK = 1.0 - smoothstep(-aaQ, aaQ, dCuffQ);
+      if (cuffK > 0.5) studioKeepBack = true;
+      tc = mix(tc, vec4(uCuff, 1.0), cuffK);
+    }
+    else if (panel == ${UV_PANEL.collar}) {
+      // uvpanels.js already puts the inner wall on the inner strip; a single-layer collar
+      // seen from inside (back faces) switches to the inner strip here.
+      studioKeepBack = true;
+      if (!gl_FrontFacing && pc.y > 0.5) pc.y -= uCollarInner;
+      tc = texture2D(uCollarTex, pc);
+      if (any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)))) tc = vec4(uFabric, 1.0);
+    } else {
+      // Rib cuffs and zipper: plain black inside and out, never printed or recolored.
+      studioKeepBack = true;
+      tc = vec4(uCuff, 1.0);
+    }
+    diffuseColor *= tc;
+  `);
+  shader.vertexShader = `
+    attribute float aUvPanel;
+    attribute vec2 aPC;
+    varying float vUvPanel;
+    varying vec2 vPC;
+  ` + shader.vertexShader.replace('vObjNormal = normal;', 'vObjNormal = normal;\n    vUvPanel = aUvPanel;\n    vPC = aPC;');
+  shader.fragmentShader = `
+    varying float vUvPanel;
+    varying vec2 vPC;
+  ` + PRINT_GLSL + shader.fragmentShader.replace(/varying vec3 vObjPos;\s*varying vec3 vObjNormal;/, '');
+};
+
+// ---------- 2D compositing ----------
+// Layer transform in canvas pixels: "cover" = full sublimation of the pattern piece;
+// "logo" = placed print.
+function layerFrame(part, l) {
+  const W = part.canvas.width, H = part.canvas.height, img = l.img;
+  const fit = l.mode === 'cover'
+    ? Math.max(W / img.width, H / img.height)
+    : Math.min(W / img.width, H / img.height) * 0.4;
+  const s = fit * l.scale;
+  return { cx: W / 2 + l.x * W, cy: H / 2 - l.y * H, w: img.width * s, h: img.height * s, rot: (l.rot * Math.PI) / 180 };
+}
+
+function redraw(part) {
+  const { canvas } = part;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = part.key === 'collar' ? state.collarColor : state.fabricColor;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (const l of part.layers) {
+    if (l.hidden) continue;
+    const f = layerFrame(part, l);
+    ctx.save();
+    ctx.translate(f.cx, f.cy);
+    ctx.rotate(f.rot);
+    ctx.drawImage(l.img, -f.w / 2, -f.h / 2, f.w, f.h);
+    ctx.restore();
+  }
+  part.tex.needsUpdate = true;
+  drawEditor();
+}
+
+function redrawAll() {
+  plainMat.color.set(state.collarColor);
+  PARTS.forEach((p) => redraw(parts[p.key]));
+}
+
+// ---------- Model ----------
+let model = null;
+let modelHeight = 2.6;
+let modelWidth = 1.5;
+const projectedMeshes = [];
+
+// Meshes named after a pattern piece use their own UVs; anything else gets the projection.
+function setModel(root, name) {
+  if (model) rig.remove(model);
+  model = root;
+  projectedMeshes.length = 0;
+  const box = new THREE.Box3().setFromObject(model);
+  model.scale.setScalar(2.6 / box.getSize(new THREE.Vector3()).y);
+  box.setFromObject(model);
+  const c = box.getCenter(new THREE.Vector3());
+  model.position.sub(new THREE.Vector3(c.x, box.min.y, c.z));
+  modelHeight = box.max.y - box.min.y;
+  modelWidth = Math.max(box.max.x - box.min.x, box.max.z - box.min.z);
+  let swaySet = false;
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = o.receiveShadow = true;
+    // The projection and sway work in mesh space, so bake the node transform
+    // (Z-up rotation, and the dequantization scale/offset of meshopt-compressed files)
+    // into float geometry.
+    for (const name of ['position', 'normal']) {
+      const a = o.geometry.getAttribute(name);
+      if (a && (a.normalized || !(a.array instanceof Float32Array))) {
+        const f = new Float32Array(a.count * 3);
+        for (let i = 0; i < a.count; i++) f.set([a.getX(i), a.getY(i), a.getZ(i)], i * 3);
+        o.geometry.setAttribute(name, new THREE.BufferAttribute(f, 3));
+      }
+    }
+    o.updateMatrix();
+    o.geometry.applyMatrix4(o.matrix);
+    o.geometry.computeBoundingBox();
+    o.geometry.computeBoundingSphere();
+    o.position.set(0, 0, 0);
+    o.quaternion.identity();
+    o.scale.set(1, 1, 1);
+    if (!swaySet) {
+      // Sway is measured in mesh space: everything below the top hangs, more at the hem.
+      o.geometry.computeBoundingBox();
+      const gb = o.geometry.boundingBox;
+      fabricUniforms.uSwayTop.value = gb.max.y - (gb.max.y - gb.min.y) * 0.12;
+      fabricUniforms.uSwayRange.value = gb.max.y - gb.min.y;
+      swaySet = true;
+    }
+    // Prefer the model's own baked wrinkles over the generic knit pattern.
+    const own = o.material;
+    if (own.normalMap) {
+      projectedMat.normalMap = own.normalMap;
+      projectedMat.normalScale.set(1, 1);
+      projectedMat.roughnessMap = own.roughnessMap;
+    } else {
+      projectedMat.normalMap = knitNormal;
+      projectedMat.normalScale.set(0.35, 0.35);
+      projectedMat.roughnessMap = null;
+    }
+    projectedMat.needsUpdate = true;
+    const name = o.name.toLowerCase();
+    const k = PARTS.find((p) => name.includes(p.key));
+    o.material = k ? parts[k.key].material : name.includes('collar') ? plainMat : projectedMat;
+    if (o.material === projectedMat) {
+      // Prefer the model's own sewing-piece UVs; fall back to the calibrated projection.
+      const uvp = computeUvPanels(o.geometry, UV_ASPECTS);
+      if (uvp) {
+        o.geometry.setAttribute('aUvPanel', new THREE.BufferAttribute(uvp.panel, 1));
+        o.geometry.setAttribute('aPC', new THREE.BufferAttribute(uvp.pc, 2));
+        projUniforms.uCuffTop.value = uvp.cuffTop;
+        o.material = uvMat;
+      } else {
+        setPrintAttributes(o.geometry);
+        projectedMeshes.push(o);
+      }
+    }
+  });
+  rig.add(model);
+  // Remember each material's own relief so "Padrão" can restore it, then re-apply the weave.
+  projectedMat.userData.defaultRelief = { map: projectedMat.normalMap, scale: projectedMat.normalScale.clone() };
+  uvMat.userData.defaultRelief = { map: knitNormal, scale: new THREE.Vector2(0.35, 0.35) };
+  if (typeof applyFabric === 'function') applyFabric();
+  goToPreset('hero', true);
+  updateModelCard(name);
+}
+
+// The header shows the product (Master Longa · XTEC Pro); only a user-uploaded GLB renames it.
+function updateModelCard(name) {
+  const builtIn = Object.values(MODELS).some((m) => m.url === name);
+  if (!builtIn && name) document.getElementById('modelName').textContent = name;
+}
+
+// Share of the pattern pieces that already carry artwork, and the 3-step guide.
+function updateCoverage() {
+  const all = PARTS.map((p) => parts[p.key].layers.filter((l) => !l.hidden).length);
+  const pct = Math.round((all.filter((n) => n > 0).length / PARTS.length) * 100);
+  document.getElementById('statCoverPct').textContent = `${pct}%`;
+  document.getElementById('statCover').style.width = `${pct}%`;
+  document.querySelector('.board-hint').hidden = pct > 0;
+  document.getElementById('step1').classList.add('done');
+  document.getElementById('step2').classList.toggle('done', pct > 0);
+  document.getElementById('step3').classList.toggle('active', pct > 0);
+}
+
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+loader.load(DEFAULT_MODEL, (gltf) => setModel(gltf.scene, DEFAULT_MODEL));
+
+document.getElementById('glbInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  loader.load(url, (gltf) => {
+    setModel(gltf.scene, file.name);
+    URL.revokeObjectURL(url);
+  });
+});
+const modelPick = document.getElementById('modelPick');
+for (const [key, m] of Object.entries(MODELS)) modelPick.add(new Option(m.label, key, false, m.url === DEFAULT_MODEL));
+modelPick.onchange = () => loader.load(MODELS[modelPick.value].url, (gltf) => setModel(gltf.scene, MODELS[modelPick.value].url));
+function setPrintAttributes(geometry) {
+  const p = computePrintCoords(geometry);
+  geometry.setAttribute('aTorso', new THREE.BufferAttribute(p.torso, 4));
+  geometry.setAttribute('aSleeve', new THREE.BufferAttribute(p.sleeve, 2));
+  geometry.setAttribute('aCollar', new THREE.BufferAttribute(p.collar, 2));
+  geometry.setAttribute('aSeam', new THREE.BufferAttribute(p.seam, 1));
+}
+
+// Moves the side seam (front/back split) and re-runs the unwrap.
+document.getElementById('sideSeam').onchange = (e) => {
+  FIT.sideSeam = parseFloat(e.target.value);
+  for (const o of projectedMeshes) setPrintAttributes(o.geometry);
+};
+
+// ---------- Camera ----------
+let camTween = null;
+
+function presetPose(name) {
+  const p = PRESETS[name];
+  const target = new THREE.Vector3(0, modelHeight * (0.5 + p.lift), 0);
+  const dir = new THREE.Vector3(...p.dir).normalize();
+  // Distance that fits the whole garment in view, whichever of height or width is the limit.
+  const halfFov = THREE.MathUtils.degToRad(camera.fov / 2);
+  const fit = (1.25 * Math.max(modelHeight, modelWidth / camera.aspect)) / (2 * Math.tan(halfFov));
+  const pos = target.clone().addScaledVector(dir, fit * p.dist);
+  return { pos, target };
+}
+
+function goToPreset(name, instant) {
+  const to = presetPose(name);
+  if (instant) {
+    camera.position.copy(to.pos);
+    controls.target.copy(to.target);
+    camTween = null;
+    return;
+  }
+  camTween = { fromPos: camera.position.clone(), fromTarget: controls.target.clone(), ...to, t: 0 };
+}
+
+const presetsEl = document.getElementById('presets');
+const shootEl = document.getElementById('shootPresets');
+const shootPick = new Set(['hero', 'back', 'threeq', 'detail']);
+for (const [name, p] of Object.entries(PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = p.label;
+  b.onclick = () => goToPreset(name);
+  presetsEl.appendChild(b);
+  // Same preset in the floating bar over the 3D view.
+  document.getElementById('viewPills').appendChild(b.cloneNode(true)).onclick = b.onclick;
+
+  const s = document.createElement('button');
+  s.textContent = p.label;
+  s.classList.toggle('on', shootPick.has(name));
+  s.onclick = () => {
+    shootPick.has(name) ? shootPick.delete(name) : shootPick.add(name);
+    s.classList.toggle('on', shootPick.has(name));
+  };
+  shootEl.appendChild(s);
+}
+document.getElementById('camLock').onchange = (e) => (controls.enabled = !e.target.checked);
+
+// ---------- Layers / history ----------
+const history = { stack: [], index: -1 };
+const snapshot = () => Object.fromEntries(PARTS.map((p) => [p.key, parts[p.key].layers.map((l) => ({ ...l }))]));
+
+function record() {
+  history.stack.length = history.index + 1;
+  history.stack.push(snapshot());
+  history.index = history.stack.length - 1;
+  updateHistoryButtons();
+}
+
+function restore(index) {
+  history.index = index;
+  const snap = history.stack[index];
+  for (const p of PARTS) {
+    const part = parts[p.key];
+    part.layers = snap[p.key].map((l) => ({ ...l }));
+    if (!part.layers.some((l) => l.id === part.sel)) part.sel = part.layers.at(-1)?.id ?? null;
+  }
+  redrawAll();
+  renderLayers();
+  updateHistoryButtons();
+}
+
+function updateHistoryButtons() {
+  document.getElementById('undo').disabled = history.index <= 0;
+  document.getElementById('redo').disabled = history.index >= history.stack.length - 1;
+}
+document.getElementById('undo').onclick = () => history.index > 0 && restore(history.index - 1);
+document.getElementById('redo').onclick = () => history.index < history.stack.length - 1 && restore(history.index + 1);
+
+let nextId = 1;
+const current = () => parts[state.panel];
+const selected = () => current().layers.find((l) => l.id === current().sel) ?? null;
+
+function addLayer(img, name, part = current()) {
+  const layer = { id: nextId++, img, name, mode: part.layers.length ? 'logo' : 'cover', scale: 1, x: 0, y: 0, rot: 0, hidden: false };
+  part.layers.push(layer);
+  part.sel = layer.id;
+  redraw(part);
+  renderLayers();
+  record();
+}
+
+// ---------- Verification pattern ----------
+// Fills every piece with the production grid (180 x 174.5 px cells in the 150 dpi pattern
+// files) and numbered points, so each point can be found both on the 2D pattern and on
+// the 3D garment.
+const CHECK = {
+  front: { prefix: 'F', color: '#ff2a2a', fileW: 3219 },
+  back: { prefix: 'C', color: '#14b4ff', fileW: 3219 },
+  sleeve_left: { prefix: 'ME', color: '#ffc61a', fileW: 2835 },
+  sleeve_right: { prefix: 'MD', color: '#1ee650', fileW: 2835 },
+  collar: { prefix: 'G', color: '#9a1aff', fileW: 3071 },
+};
+
+function makeCheckImage(part) {
+  const { prefix, color, fileW } = CHECK[part.key];
+  const c = document.createElement('canvas');
+  c.width = part.w;
+  c.height = part.h;
+  const x = c.getContext('2d');
+  const k = part.w / fileW;
+  x.fillStyle = color;
+  x.fillRect(0, 0, c.width, c.height);
+  x.strokeStyle = '#000';
+  x.lineWidth = Math.max(2, 5 * k);
+  x.beginPath();
+  for (let gx = 166 * k; gx < c.width; gx += 180 * k) { x.moveTo(gx, 0); x.lineTo(gx, c.height); }
+  for (let gy = 148 * k; gy < c.height; gy += 174.5 * k) { x.moveTo(0, gy); x.lineTo(c.width, gy); }
+  x.stroke();
+
+  // Points: a 5x5 lattice on body pieces; on the collar, the middle of each strip.
+  const cols = [0.15, 0.325, 0.5, 0.675, 0.85];
+  const pts = [];
+  if (part.key === 'collar') {
+    const s = FIT.collarStrip;
+    for (const off of [0, s.innerOffset]) {
+      for (const u of cols) pts.push([u, (off + (lookup(s.top, u) + lookup(s.seam, u)) / 2) / s.h]);
+    }
+  } else {
+    for (const v of [0.1, 0.3, 0.5, 0.7, 0.9]) for (const u of cols) pts.push([u, v]);
+  }
+  const r = Math.min(c.width, c.height) * (part.key === 'collar' ? 0.07 : 0.035);
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.font = `bold ${Math.round(r * 0.9)}px sans-serif`;
+  pts.forEach(([u, v], i) => {
+    x.beginPath();
+    x.arc(u * c.width, v * c.height, r, 0, Math.PI * 2);
+    x.fillStyle = '#fff';
+    x.fill();
+    x.lineWidth = r * 0.15;
+    x.stroke();
+    x.fillStyle = '#000';
+    x.fillText(`${prefix}${i + 1}`, u * c.width, v * c.height);
+  });
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.src = c.toDataURL('image/png');
+  });
+}
+
+document.getElementById('checkPattern').onclick = async () => {
+  for (const p of PARTS) {
+    const part = parts[p.key];
+    part.layers = [];
+    addLayer(await makeCheckImage(part), `Verificação ${p.label}`, part);
+  }
+};
+
+// Layers are named after the pattern piece (ESTAMPA_COSTAS, ESTAMPA_MANGA_E…), numbered
+// when a piece gets more than one.
+const LAYER_NAMES = { front: 'FRENTE', back: 'COSTAS', sleeve_left: 'MANGA_E', sleeve_right: 'MANGA_D', collar: 'GOLA' };
+function layerName(part) {
+  const base = `ESTAMPA_${LAYER_NAMES[part.key]}`;
+  const taken = new Set(part.layers.map((l) => l.name));
+  if (!taken.has(base)) return base;
+  let i = 2;
+  while (taken.has(`${base}_${i}`)) i++;
+  return `${base}_${i}`;
+}
+
+function loadImages(files) {
+  const part = current();
+  for (const file of files) {
+    if (!file?.type.startsWith('image/')) continue;
+    const img = new Image();
+    img.onload = () => addLayer(img, layerName(part), part);
+    img.src = URL.createObjectURL(file);
+  }
+}
+
+const layerInput = document.getElementById('layerInput');
+document.getElementById('addLayer').onclick = () => layerInput.click();
+layerInput.onchange = () => {
+  loadImages(layerInput.files);
+  layerInput.value = '';
+};
+window.addEventListener('paste', (e) => loadImages([...e.clipboardData.files]));
+
+const panelPick = document.getElementById('panelPick');
+for (const p of PARTS) {
+  const b = document.createElement('button');
+  b.textContent = p.label;
+  b.dataset.panel = p.key;
+  b.onclick = () => {
+    state.panel = p.key;
+    renderLayers();
+    drawEditor();
+  };
+  panelPick.appendChild(b);
+}
+
+const layersEl = document.getElementById('layers');
+const propsEl = document.getElementById('layerProps');
+
+function renderLayers() {
+  panelPick.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.panel === state.panel));
+  const part = current();
+  layersEl.innerHTML = '';
+  [...part.layers].reverse().forEach((l) => {
+    const li = document.createElement('li');
+    li.className = (l.id === part.sel ? 'sel ' : '') + (l.hidden ? 'hidden' : '');
+    li.innerHTML = `<img /><span class="name"></span>
+      <button data-a="up" title="Subir">↑</button><button data-a="down" title="Descer">↓</button>
+      <button data-a="hide" title="${l.hidden ? 'Mostrar' : 'Ocultar'}">${l.hidden ? '◌' : '●'}</button>
+      <button data-a="del" title="Excluir">✕</button>`;
+    li.querySelector('img').src = l.img.src;
+    li.querySelector('.name').textContent = l.name;
+    li.onclick = (e) => {
+      const a = e.target.dataset.a;
+      const i = part.layers.indexOf(l);
+      if (a === 'up' && i < part.layers.length - 1) part.layers.splice(i, 2, part.layers[i + 1], l);
+      if (a === 'down' && i > 0) part.layers.splice(i - 1, 2, l, part.layers[i - 1]);
+      if (a === 'hide') l.hidden = !l.hidden;
+      if (a === 'del') {
+        part.layers.splice(i, 1);
+        if (part.sel === l.id) part.sel = part.layers.at(-1)?.id ?? null;
+      } else {
+        part.sel = l.id;
+      }
+      redraw(part);
+      renderLayers();
+      if (a) record();
+    };
+    layersEl.appendChild(li);
+  });
+  const l = selected();
+  propsEl.classList.toggle('off', !l);
+  if (l) propsEl.querySelectorAll('[data-k]').forEach((ctl) => (ctl.value = l[ctl.dataset.k]));
+  drawEditor();
+}
+
+propsEl.querySelectorAll('[data-k]').forEach((ctl) => {
+  ctl.oninput = () => {
+    const l = selected();
+    if (!l) return;
+    l[ctl.dataset.k] = ctl.type === 'range' ? parseFloat(ctl.value) : ctl.value;
+    redraw(current());
+  };
+  ctl.onchange = () => selected() && record();
+});
+
+propsEl.querySelectorAll('[data-act]').forEach((b) => {
+  b.onclick = () => {
+    const l = selected();
+    if (!l) return;
+    const part = current();
+    const act = b.dataset.act;
+    if (act === 'center') Object.assign(l, { x: 0, y: 0 });
+    if (act === 'fill') Object.assign(l, { mode: 'cover', scale: 1, x: 0, y: 0, rot: 0 });
+    if (act === 'dup') {
+      const copy = { ...l, id: nextId++, x: l.x + 0.03, y: l.y - 0.03 };
+      part.layers.push(copy);
+      part.sel = copy.id;
+    }
+    if (act === 'next') {
+      const i = PARTS.findIndex((p) => p.key === part.key);
+      const target = parts[PARTS[(i + 1) % PARTS.length].key];
+      target.layers.push({ ...l, id: nextId++ });
+      redraw(target);
+    }
+    redraw(part);
+    renderLayers();
+    record();
+  };
+});
+
+// ---------- 2D editor ----------
+const editor = document.getElementById('editor2d');
+const ectx = editor.getContext('2d');
+
+// Pattern board: every piece laid out on one sheet (collar on top, front and back, then
+// the sleeves), in board units. k = display scale of the piece's canvas on the board.
+const BOARD_GAP = 170, BOARD_LABEL = 130;
+const board = (() => {
+  const P = Object.fromEntries(PARTS.map((p) => [p.key, p]));
+  const k = { collar: 0.7, front: 1, back: 1, sleeve_left: 0.62, sleeve_right: 0.62 };
+  const rows = [['collar'], ['front', 'back'], ['sleeve_left', 'sleeve_right']];
+  const W = P.front.w + BOARD_GAP + P.back.w;
+  const rects = {};
+  let y = BOARD_LABEL;
+  for (const row of rows) {
+    const rw = row.reduce((s, key) => s + P[key].w * k[key], 0) + BOARD_GAP * (row.length - 1);
+    let x = (W - rw) / 2, rh = 0;
+    for (const key of row) {
+      const w = P[key].w * k[key], h = P[key].h * k[key];
+      rects[key] = { x, y, w, h, k: k[key] };
+      x += w + BOARD_GAP;
+      rh = Math.max(rh, h);
+    }
+    y += rh + BOARD_GAP + BOARD_LABEL;
+  }
+  return { W, H: y - BOARD_LABEL, rects };
+})();
+const view = { zoom: 1, px: 0, py: 0 };
+
+// Board units -> editor canvas pixels.
+function editorFit() {
+  const fit = Math.min(editor.width / board.W, editor.height / board.H) * 0.92;
+  const s = fit * view.zoom;
+  return { s, ox: (editor.width - board.W * s) / 2 + view.px, oy: (editor.height - board.H * s) / 2 + view.py };
+}
+
+// Client point -> { part key, position on that piece's canvas } (key null when off-piece).
+function boardHit(clientX, clientY) {
+  const r = editor.getBoundingClientRect();
+  const dpr = editor.width / r.width;
+  const { s, ox, oy } = editorFit();
+  const bx = ((clientX - r.left) * dpr - ox) / s, by = ((clientY - r.top) * dpr - oy) / s;
+  for (const [key, R] of Object.entries(board.rects)) {
+    if (bx >= R.x && bx <= R.x + R.w && by >= R.y && by <= R.y + R.h) {
+      return { key, px: (bx - R.x) / R.k, py: (by - R.y) / R.k };
+    }
+  }
+  return { key: null };
+}
+
+// Is the canvas point inside the layer's (rotated) frame?
+function layerContains(part, l, px, py) {
+  const f = layerFrame(part, l);
+  const dx = px - f.cx, dy = py - f.cy, c = Math.cos(-f.rot), sn = Math.sin(-f.rot);
+  const lx = dx * c - dy * sn, ly = dx * sn + dy * c;
+  return Math.abs(lx) <= f.w / 2 && Math.abs(ly) <= f.h / 2;
+}
+
+function selectPart(key) {
+  if (state.panel === key) return;
+  state.panel = key;
+  renderLayers();
+}
+
+// ---------- Cutting knives (faca) ----------
+// Screenshots of the production cut lines (red on black), shown over the pattern in the 2D
+// editor: the red line is kept and everything outside the cut is dimmed, so whoever places
+// the artwork sees what gets trimmed. The sleeve knife serves both sleeves.
+const KNIFE_OF = { front: 'front', back: 'back', sleeve_left: 'sleeve', sleeve_right: 'sleeve' };
+const knives = {};
+let showKnife = true;
+
+function buildKnife(img) {
+  const w = img.width, h = img.height;
+  const src = document.createElement('canvas');
+  src.width = w;
+  src.height = h;
+  const sctx = src.getContext('2d');
+  sctx.drawImage(img, 0, 0);
+  const d = sctx.getImageData(0, 0, w, h).data;
+  const red = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) red[i] = d[i * 4] > 110 && d[i * 4] > d[i * 4 + 1] * 1.8 ? 1 : 0;
+  // Outside = everything reachable from the image corners without crossing the line.
+  const outside = new Uint8Array(w * h);
+  const stack = [0, w - 1, (h - 1) * w, h * w - 1].filter((i) => !red[i]);
+  stack.forEach((i) => (outside[i] = 1));
+  while (stack.length) {
+    const i = stack.pop(), x = i % w, y = (i / w) | 0;
+    for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) {
+      if (j >= 0 && !outside[j] && !red[j]) { outside[j] = 1; stack.push(j); }
+    }
+  }
+  // line: just the red cut; mask: opaque inside the cut (line included), clear outside.
+  const out = sctx.createImageData(w, h);
+  const mask = document.createElement('canvas');
+  mask.width = w;
+  mask.height = h;
+  const mctx = mask.getContext('2d');
+  const md = mctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    if (red[i]) out.data.set([255, 40, 40, 255], o);
+    if (!outside[i]) md.data[o + 3] = 255;
+  }
+  sctx.putImageData(out, 0, 0);
+  mctx.putImageData(md, 0, 0);
+  return { line: src, mask };
+}
+// Scratch canvas where a piece is cut to its knife shape before going on the board.
+const cutCanvas = document.createElement('canvas');
+const cutCtx = cutCanvas.getContext('2d');
+
+for (const name of ['front', 'back', 'sleeve']) {
+  const img = new Image();
+  img.onload = () => {
+    knives[name] = buildKnife(img);
+    drawEditor();
+  };
+  img.src = `/knives/${name}.png`;
+}
+
+// Redraws are batched to one per frame: every piece redraw asks for the whole board.
+let boardQueued = false;
+function drawEditor() {
+  if (boardQueued) return;
+  boardQueued = true;
+  requestAnimationFrame(paintBoard);
+}
+
+function paintBoard() {
+  boardQueued = false;
+  const { s, ox, oy } = editorFit();
+  const dpr = editor.width / Math.max(1, editor.clientWidth);
+  ectx.clearRect(0, 0, editor.width, editor.height);
+  for (const p of PARTS) {
+    const part = parts[p.key], R = board.rects[p.key];
+    const x = ox + R.x * s, y = oy + R.y * s, w = R.w * s, h = R.h * s;
+    const active = p.key === state.panel;
+    // Pieces with a knife show only what is inside the cut, outlined by the cut line.
+    const knife = knives[KNIFE_OF[p.key]];
+    let piece = part.canvas;
+    if (knife) {
+      const cw = Math.max(1, Math.round(w)), ch = Math.max(1, Math.round(h));
+      if (cutCanvas.width !== cw || cutCanvas.height !== ch) {
+        cutCanvas.width = cw;
+        cutCanvas.height = ch;
+      }
+      cutCtx.globalCompositeOperation = 'copy';
+      cutCtx.drawImage(part.canvas, 0, 0, cw, ch);
+      cutCtx.globalCompositeOperation = 'destination-in';
+      cutCtx.drawImage(knife.mask, 0, 0, cw, ch);
+      cutCtx.globalCompositeOperation = 'source-over';
+      cutCtx.drawImage(knife.line, 0, 0, cw, ch);
+      piece = cutCanvas;
+    }
+    ectx.save();
+    ectx.shadowColor = 'rgba(0,0,0,.45)';
+    ectx.shadowBlur = 18 * dpr;
+    ectx.drawImage(piece, x, y, w, h);
+    ectx.restore();
+    // Label above the piece; the selected piece gets an accent outline.
+    ectx.font = `500 ${Math.round(12 * dpr)}px Geist, sans-serif`;
+    ectx.fillStyle = active ? '#b9b5ff' : 'rgba(235,235,240,.6)';
+    ectx.textBaseline = 'bottom';
+    ectx.fillText(p.label, x, y - 6 * dpr);
+    if (active) {
+      // Selected piece: accent dot before the label (the cut shape stays clean).
+      ectx.fillStyle = '#8b84ff';
+      ectx.beginPath();
+      ectx.arc(x - 9 * dpr, y - 13 * dpr, 3.5 * dpr, 0, Math.PI * 2);
+      ectx.fill();
+    }
+  }
+  const l = selected();
+  if (l && !l.hidden) {
+    const part = current(), R = board.rects[part.key];
+    const g = layerScreen(part, l);
+    // Center guides while the layer is snapped to the middle of its piece.
+    if (drag?.snapX || drag?.snapY) {
+      ectx.save();
+      ectx.strokeStyle = '#ff4fd8';
+      ectx.lineWidth = 1 * dpr;
+      const px0 = ox + R.x * s, py0 = oy + R.y * s;
+      ectx.beginPath();
+      if (drag.snapX) { ectx.moveTo(px0 + (R.w * s) / 2, py0); ectx.lineTo(px0 + (R.w * s) / 2, py0 + R.h * s); }
+      if (drag.snapY) { ectx.moveTo(px0, py0 + (R.h * s) / 2); ectx.lineTo(px0 + R.w * s, py0 + (R.h * s) / 2); }
+      ectx.stroke();
+      ectx.restore();
+    }
+    ectx.save();
+    ectx.translate(g.cx, g.cy);
+    ectx.rotate(g.rot);
+    ectx.strokeStyle = '#2b6cff';
+    ectx.lineWidth = 1.5 * dpr;
+    ectx.strokeRect(-g.hw, -g.hh, g.hw * 2, g.hh * 2);
+    // Rotation stem and knob.
+    ectx.beginPath();
+    ectx.moveTo(0, -g.hh);
+    ectx.lineTo(0, -g.hh - ROT_STEM * dpr);
+    ectx.stroke();
+    ectx.fillStyle = '#fff';
+    const hs = HANDLE * dpr;
+    for (const [hx, hy] of [[-g.hw, -g.hh], [g.hw, -g.hh], [g.hw, g.hh], [-g.hw, g.hh]]) {
+      ectx.fillRect(hx - hs / 2, hy - hs / 2, hs, hs);
+      ectx.strokeRect(hx - hs / 2, hy - hs / 2, hs, hs);
+    }
+    ectx.beginPath();
+    ectx.arc(0, -g.hh - ROT_STEM * dpr, hs * 0.6, 0, Math.PI * 2);
+    ectx.fill();
+    ectx.stroke();
+    ectx.restore();
+  }
+  document.getElementById('zoomPct').textContent = `${Math.round(view.zoom * 100)}%`;
+}
+
+function resizeEditor() {
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  editor.width = Math.max(1, Math.round(editor.clientWidth * dpr));
+  editor.height = Math.max(1, Math.round(editor.clientHeight * dpr));
+  drawEditor();
+}
+
+function setZoom(z, cx = editor.width / 2, cy = editor.height / 2) {
+  // Keep the board point under (cx, cy) fixed while zooming.
+  const before = editorFit();
+  const bx = (cx - before.ox) / before.s, by = (cy - before.oy) / before.s;
+  view.zoom = Math.min(6, Math.max(0.3, z));
+  const after = editorFit();
+  view.px += cx - (after.ox + bx * after.s);
+  view.py += cy - (after.oy + by * after.s);
+  drawEditor();
+}
+document.getElementById('zoomIn').onclick = () => setZoom(view.zoom * 1.25);
+document.getElementById('zoomOut').onclick = () => setZoom(view.zoom / 1.25);
+document.getElementById('zoomFit').onclick = () => {
+  Object.assign(view, { zoom: 1, px: 0, py: 0 });
+  drawEditor();
+};
+
+// ---------- Transform handles ----------
+const HANDLE = 9, ROT_STEM = 26, SNAP = 0.012;
+
+// Selected layer's frame in editor pixels: center, half sizes and rotation.
+function layerScreen(part, l) {
+  const { s, ox, oy } = editorFit();
+  const R = board.rects[part.key], k = s * R.k, f = layerFrame(part, l);
+  return { cx: ox + R.x * s + f.cx * k, cy: oy + R.y * s + f.cy * k, hw: (f.w * k) / 2, hh: (f.h * k) / 2, rot: f.rot };
+}
+
+// Which handle of the selected layer is under the client point: 'rotate', 'scale' or null.
+function handleAt(clientX, clientY) {
+  const l = selected();
+  if (!l || l.hidden) return null;
+  const r = editor.getBoundingClientRect(), dpr = editor.width / r.width;
+  const px = (clientX - r.left) * dpr, py = (clientY - r.top) * dpr;
+  const g = layerScreen(current(), l);
+  const c = Math.cos(-g.rot), sn = Math.sin(-g.rot);
+  const lx = (px - g.cx) * c - (py - g.cy) * sn, ly = (px - g.cx) * sn + (py - g.cy) * c;
+  const tol = HANDLE * dpr;
+  if (Math.hypot(lx, ly + g.hh + ROT_STEM * dpr) <= tol) return { kind: 'rotate', g, px, py };
+  for (const [hx, hy] of [[-g.hw, -g.hh], [g.hw, -g.hh], [g.hw, g.hh], [-g.hw, g.hh]]) {
+    if (Math.abs(lx - hx) <= tol && Math.abs(ly - hy) <= tol) return { kind: 'scale', g, px, py };
+  }
+  return null;
+}
+
+// Pointer: handles rotate/scale the selected layer; on a piece, select it (and the top
+// layer under the cursor) and drag that layer; off the pieces, pan the board.
+let drag = null;
+editor.addEventListener('pointerdown', (e) => {
+  editor.setPointerCapture(e.pointerId);
+  const h = handleAt(e.clientX, e.clientY);
+  if (h) {
+    const l = selected();
+    drag = {
+      mode: h.kind, x: e.clientX, y: e.clientY, moved: false, g: h.g,
+      startScale: l.scale, startDist: Math.hypot(h.px - h.g.cx, h.py - h.g.cy) || 1,
+      startRot: l.rot, startAngle: Math.atan2(h.py - h.g.cy, h.px - h.g.cx),
+    };
+    return;
+  }
+  const hit = boardHit(e.clientX, e.clientY);
+  if (!hit.key) {
+    drag = { mode: 'pan', x: e.clientX, y: e.clientY };
+    return;
+  }
+  const part = parts[hit.key];
+  const under = [...part.layers].reverse().find((l) => !l.hidden && layerContains(part, l, hit.px, hit.py));
+  if (under) part.sel = under.id;
+  state.panel = hit.key;
+  renderLayers();
+  drag = selected() ? { mode: 'layer', x: e.clientX, y: e.clientY, moved: false } : null;
+});
+editor.addEventListener('pointermove', (e) => {
+  if (!drag) {
+    const h = handleAt(e.clientX, e.clientY);
+    const hit = boardHit(e.clientX, e.clientY);
+    editor.style.cursor = h ? (h.kind === 'rotate' ? 'alias' : 'nwse-resize') : hit.key ? (parts[hit.key].layers.length ? 'move' : 'pointer') : 'grab';
+    return;
+  }
+  const dpr = editor.width / editor.clientWidth;
+  if (drag.mode === 'scale' || drag.mode === 'rotate') {
+    const l = selected();
+    if (!l) return;
+    const r = editor.getBoundingClientRect();
+    const px = (e.clientX - r.left) * dpr, py = (e.clientY - r.top) * dpr;
+    if (drag.mode === 'scale') {
+      // Proportional scale from the center.
+      l.scale = Math.min(3, Math.max(0.05, drag.startScale * (Math.hypot(px - drag.g.cx, py - drag.g.cy) / drag.startDist)));
+    } else {
+      let deg = drag.startRot + ((Math.atan2(py - drag.g.cy, px - drag.g.cx) - drag.startAngle) * 180) / Math.PI;
+      deg = ((deg + 540) % 360) - 180;
+      // Shift snaps to 15°; always snaps near 0/90/180.
+      deg = e.shiftKey ? Math.round(deg / 15) * 15 : Math.abs(deg % 90) < 3 || Math.abs(deg % 90) > 87 ? Math.round(deg / 90) * 90 : deg;
+      l.rot = deg;
+    }
+    drag.moved = true;
+    redraw(current());
+    return;
+  }
+  const dx = (e.clientX - drag.x) * dpr, dy = (e.clientY - drag.y) * dpr;
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.mode === 'pan') {
+    view.px += dx;
+    view.py += dy;
+    drawEditor();
+    return;
+  }
+  const l = selected();
+  if (!l) return;
+  const part = current();
+  const k = editorFit().s * board.rects[part.key].k;
+  // Track the free position separately so snapping to the center doesn't stick.
+  drag.fx = (drag.fx ?? l.x) + dx / k / part.canvas.width;
+  drag.fy = (drag.fy ?? l.y) - dy / k / part.canvas.height;
+  drag.snapX = !e.altKey && Math.abs(drag.fx) < SNAP;
+  drag.snapY = !e.altKey && Math.abs(drag.fy) < SNAP;
+  l.x = drag.snapX ? 0 : drag.fx;
+  l.y = drag.snapY ? 0 : drag.fy;
+  drag.moved = true;
+  redraw(part);
+});
+editor.addEventListener('pointerup', () => {
+  if (drag && drag.mode !== 'pan' && drag.moved) {
+    renderLayers();
+    record();
+  }
+  drag = null;
+  drawEditor();
+});
+// Double-click a layer: fill its whole piece.
+editor.addEventListener('dblclick', () => selected() && propsEl.querySelector('[data-act=fill]').click());
+
+// Keyboard: arrows nudge (Shift = 10x), Delete removes, Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z)
+// undo/redo, Ctrl+D duplicates, Esc deselects.
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea')) return;
+  const ctrl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+  if (ctrl && key === 'z') { e.preventDefault(); document.getElementById(e.shiftKey ? 'redo' : 'undo').click(); return; }
+  if (ctrl && key === 'y') { e.preventDefault(); document.getElementById('redo').click(); return; }
+  const l = selected();
+  if (!l) return;
+  const part = current();
+  if (ctrl && key === 'd') { e.preventDefault(); propsEl.querySelector('[data-act=dup]').click(); return; }
+  if (key === 'delete' || key === 'backspace') {
+    e.preventDefault();
+    part.layers.splice(part.layers.indexOf(l), 1);
+    part.sel = part.layers.at(-1)?.id ?? null;
+    redraw(part);
+    renderLayers();
+    record();
+    return;
+  }
+  if (key === 'escape') { part.sel = null; renderLayers(); return; }
+  const step = e.shiftKey ? 0.05 : 0.005;
+  const move = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, step], arrowdown: [0, -step] }[key];
+  if (!move) return;
+  e.preventDefault();
+  l.x += move[0];
+  l.y += move[1];
+  redraw(part);
+  clearTimeout(wheelTimer);
+  wheelTimer = setTimeout(() => { renderLayers(); record(); }, 300);
+});
+// Wheel over the selected layer resizes it; anywhere else zooms the board.
+let wheelTimer = null;
+editor.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const hit = boardHit(e.clientX, e.clientY);
+  const l = selected();
+  if (l && hit.key === state.panel && layerContains(current(), l, hit.px, hit.py) && !e.ctrlKey) {
+    l.scale = Math.min(3, Math.max(0.05, l.scale * (1 - e.deltaY * 0.001)));
+    redraw(current());
+    clearTimeout(wheelTimer);
+    wheelTimer = setTimeout(() => {
+      renderLayers();
+      record();
+    }, 250);
+    return;
+  }
+  const r = editor.getBoundingClientRect(), dpr = editor.width / r.width;
+  setZoom(view.zoom * (1 - e.deltaY * 0.0015), (e.clientX - r.left) * dpr, (e.clientY - r.top) * dpr);
+}, { passive: false });
+// Dropping an image on a piece puts it on that piece.
+editor.ondragover = (e) => { e.preventDefault(); editor.classList.add('over'); };
+editor.ondragleave = () => editor.classList.remove('over');
+editor.ondrop = (e) => {
+  e.preventDefault();
+  editor.classList.remove('over');
+  const hit = boardHit(e.clientX, e.clientY);
+  if (hit.key) selectPart(hit.key);
+  loadImages(e.dataTransfer.files);
+};
+new ResizeObserver(resizeEditor).observe(editor);
+
+// ---------- Fabric texture ----------
+// The weave is a tiled normal map on the printed materials (mesh UVs, repeated `repeat`
+// times); "Padrão" keeps each model's own relief.
+const fabric = { name: 'padrao', amount: 0.6, repeat: 40, custom: null };
+
+// setModel stores each material's own relief in userData.defaultRelief before calling this.
+function applyFabric() {
+  for (const mat of [uvMat, projectedMat]) {
+    if (mat.userData.fabricTex) mat.userData.fabricTex.dispose();
+    mat.userData.fabricTex = null;
+    const d = mat.userData.defaultRelief ?? { map: knitNormal, scale: new THREE.Vector2(0.35, 0.35) };
+    if (fabric.name === 'padrao') {
+      mat.normalMap = d.map;
+      mat.normalScale.copy(d.scale);
+    } else {
+      const tile = fabric.name === 'custom' ? fabric.custom : weaveTile(fabric.name);
+      const t = new THREE.CanvasTexture(tile);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(fabric.repeat, fabric.repeat);
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      mat.userData.fabricTex = t;
+      mat.normalMap = t;
+      mat.normalScale.set(fabric.amount * 1.5, fabric.amount * 1.5);
+    }
+    mat.needsUpdate = true;
+  }
+}
+
+const FABRIC_NOTES = {
+  padrao: 'Relevo do modelo', algodao: 'Malha jersey', dryfit: 'Microfuros', piquet: 'Colmeia',
+  tela: 'Mesh aberto', poliester: 'Trama fechada', canelado: 'Nervuras', custom: 'Sua imagem',
+};
+const fabricPick = document.getElementById('fabricPick');
+for (const [name, label] of Object.entries({ padrao: 'Padrão', ...FABRIC_LABELS, custom: 'Própria' })) {
+  const b = document.createElement('button');
+  b.innerHTML = `${label}<small>${FABRIC_NOTES[name] ?? ''}</small>`;
+  b.dataset.fabric = name;
+  b.classList.toggle('on', name === fabric.name);
+  b.onclick = () => {
+    if (name === 'custom' && !fabric.custom) return document.getElementById('fabricInput').click();
+    fabric.name = name;
+    fabricPick.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+    applyFabric();
+  };
+  fabricPick.appendChild(b);
+}
+document.getElementById('fabricAmount').oninput = (e) => {
+  fabric.amount = parseFloat(e.target.value);
+  for (const mat of [uvMat, projectedMat]) if (mat.userData.fabricTex) mat.normalScale.set(fabric.amount * 1.5, fabric.amount * 1.5);
+};
+document.getElementById('fabricScale').oninput = (e) => {
+  fabric.repeat = parseFloat(e.target.value);
+  for (const mat of [uvMat, projectedMat]) mat.userData.fabricTex?.repeat.set(fabric.repeat, fabric.repeat);
+};
+document.getElementById('fabricUpload').onclick = () => document.getElementById('fabricInput').click();
+document.getElementById('fabricInput').onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file?.type.startsWith('image/')) return;
+  const img = new Image();
+  img.onload = () => {
+    fabric.custom = tileFromImage(img);
+    fabricPick.querySelector('[data-fabric=custom]').click();
+  };
+  img.src = URL.createObjectURL(file);
+};
+
+
+// ---------- Colors / motion / scenery ----------
+const colorPop = document.getElementById('colorPop');
+const colorsBtn = document.getElementById('colorsBtn');
+colorsBtn.onclick = () => {
+  colorPop.hidden = !colorPop.hidden;
+  colorsBtn.classList.toggle('on', !colorPop.hidden);
+};
+document.getElementById('fabricColor').oninput = (e) => {
+  state.fabricColor = e.target.value;
+  projUniforms.uFabric.value.set(e.target.value);
+  redrawAll();
+};
+document.getElementById('collarColor').oninput = (e) => {
+  state.collarColor = e.target.value;
+  plainMat.color.set(e.target.value);
+  redraw(parts.collar);
+};
+document.getElementById('innerColor').oninput = (e) => fabricUniforms.uInner.value.set(e.target.value);
+
+document.getElementById('motionMode').onchange = (e) => (state.motion = e.target.value);
+document.getElementById('motionSpeed').oninput = (e) => (state.speed = parseFloat(e.target.value));
+document.getElementById('sway').oninput = (e) => (fabricUniforms.uSway.value = parseFloat(e.target.value));
+
+document.getElementById('bgColor').oninput = (e) => bgColor.set(e.target.value);
+const bgImageInput = document.getElementById('bgImageInput');
+document.getElementById('bgImageBtn').onclick = () => bgImageInput.click();
+bgImageInput.onchange = () => {
+  const file = bgImageInput.files[0];
+  if (!file) return;
+  new THREE.TextureLoader().load(URL.createObjectURL(file), (t) => {
+    t.colorSpace = THREE.SRGBColorSpace;
+    bgImage?.dispose();
+    bgImage = t;
+    scene.background = t;
+  });
+  bgImageInput.value = '';
+};
+document.getElementById('bgImageClear').onclick = () => {
+  bgImage?.dispose();
+  bgImage = null;
+  scene.background = bgColor;
+};
+document.getElementById('lightsOn').onchange = (e) => [key, rim, hemi].forEach((l) => (l.visible = e.target.checked));
+document.getElementById('particlesOn').onchange = (e) => (particles.visible = e.target.checked);
+document.getElementById('shadowOn').onchange = (e) => (ground.visible = e.target.checked);
+
+// ---------- Export ----------
+const statusEl = document.getElementById('status');
+const setStatus = (t) => (statusEl.textContent = t);
+
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.download = name;
+  a.href = URL.createObjectURL(blob);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Renders one frame at an exact output size, then restores the viewport.
+async function renderFrame(w, h, transparent) {
+  const bg = scene.background;
+  if (transparent) scene.background = null;
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.render(scene, camera);
+  const blob = await new Promise((r) => renderer.domElement.toBlob(r, 'image/png'));
+  scene.background = bg;
+  resize();
+  return blob;
+}
+
+const formatSel = document.getElementById('format');
+const transparentChk = document.getElementById('transparent');
+
+document.getElementById('snapshot').onclick = async () => {
+  const [w, h] = FORMATS[formatSel.value];
+  download(await renderFrame(w, h, transparentChk.checked), 'mockup.png');
+};
+
+document.getElementById('photoshoot').onclick = async () => {
+  if (!shootPick.size) return setStatus('Selecione ao menos 1 enquadramento.');
+  const [w, h] = FORMATS[formatSel.value];
+  const saved = { pos: camera.position.clone(), target: controls.target.clone() };
+  const zip = new JSZip();
+  let i = 1;
+  for (const name of shootPick) {
+    setStatus(`Fotografando ${PRESETS[name].label}…`);
+    goToPreset(name, true);
+    controls.update();
+    zip.file(`${String(i++).padStart(2, '0')}-${name}.png`, await renderFrame(w, h, transparentChk.checked));
+  }
+  camera.position.copy(saved.pos);
+  controls.target.copy(saved.target);
+  setStatus('Compactando…');
+  download(await zip.generateAsync({ type: 'blob' }), 'ensaio-mockup.zip');
+  setStatus('Ensaio pronto.');
+};
+
+const recSeconds = document.getElementById('recSeconds');
+recSeconds.oninput = () => (document.getElementById('recSecondsOut').textContent = `${recSeconds.value}s`);
+
+// 360° turntable: the camera orbits the target once while MediaRecorder captures the canvas.
+document.getElementById('record').onclick = () => {
+  if (state.recording) return;
+  const mime = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find((m) => window.MediaRecorder?.isTypeSupported(m));
+  if (!mime) return setStatus('Este navegador não grava vídeo (MP4 nem WebM).');
+  const [w, h] = VIDEO_FORMATS[formatSel.value];
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+
+  const offset = camera.position.clone().sub(controls.target);
+  const chunks = [];
+  const recorder = new MediaRecorder(renderer.domElement.captureStream(30), { mimeType: mime, videoBitsPerSecond: 8e6 });
+  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recorder.onstop = () => {
+    download(new Blob(chunks, { type: mime }), `mockup-360.${mime.includes('mp4') ? 'mp4' : 'webm'}`);
+    controls.enabled = !document.getElementById('camLock').checked;
+    document.getElementById('recBadge').hidden = true;
+    setStatus('Vídeo pronto.');
+    resize();
+  };
+  const rec = { start: performance.now(), ms: recSeconds.value * 1000, offset, recorder };
+  state.recording = rec;
+  // Hidden tabs pause animation frames; never leave the recorder running forever.
+  setTimeout(() => {
+    if (state.recording !== rec) return;
+    state.recording = null;
+    recorder.stop();
+  }, rec.ms + 3000);
+  controls.enabled = false;
+  camTween = null;
+  document.getElementById('recBadge').hidden = false;
+  setStatus('Gravando…');
+  recorder.start();
+};
+
+// ---------- Tabs ----------
+const navButtons = document.querySelectorAll('#nav [data-tab]');
+// Accordion: each menu item unfolds its options right below it; opening one closes the
+// others, clicking the open one folds it.
+navButtons.forEach((b) => {
+  b.onclick = () => {
+    const opening = !b.classList.contains('on');
+    navButtons.forEach((x) => {
+      const open = opening && x === b;
+      x.classList.toggle('on', open);
+      x.parentElement.classList.toggle('open', open);
+      x.parentElement.querySelector('[data-pane]').hidden = !open;
+    });
+    document.getElementById('crumb').textContent = opening ? b.querySelector('.lbl').textContent.trim() : 'Studio';
+    if (opening && b.dataset.tab === 'art') resizeEditor();
+    if (opening) b.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+});
+
+// Top bar shortcuts reuse the export pane's actions.
+document.getElementById('quickPng').onclick = () => document.getElementById('snapshot').click();
+document.getElementById('quickShoot').onclick = () => document.getElementById('photoshoot').click();
+document.getElementById('quickRecord').onclick = () => document.getElementById('record').click();
+
+// Test hook for automated calibration checks (open the page with ?debug).
+if (new URLSearchParams(location.search).has('debug')) window.__studio = { camera, controls, goToPreset, FIT };
+
+// ---------- Loop ----------
+function resize() {
+  if (state.recording) return;
+  const { clientWidth: w, clientHeight: h } = container;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+// The viewport is a card in a flex layout, so track the element rather than the window.
+new ResizeObserver(resize).observe(container);
+resize();
+redrawAll();
+renderLayers();
+resizeEditor();
+record();
+
+// Every slider gets a filled track (--p) and a percentage readout. Values are also set
+// from code (selecting a layer), so readouts are refreshed from the render loop.
+const ranges = [...document.querySelectorAll('input[type=range]')].map((r) => {
+  const out = document.createElement('output');
+  out.className = 'pct';
+  r.after(out);
+  return { r, out, last: null };
+});
+function syncRanges() {
+  for (const s of ranges) {
+    if (s.r.value === s.last) continue;
+    s.last = s.r.value;
+    const pct = Math.round(((s.r.value - s.r.min) / (s.r.max - s.r.min)) * 100);
+    s.r.style.setProperty('--p', `${pct}%`);
+    s.out.textContent = `${pct}%`;
+  }
+}
+
+const ease = (t) => 1 - (1 - t) ** 3;
+const clock = new THREE.Clock();
+let motionTime = 0;
+let fpsFrames = 0, fpsAt = performance.now();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  syncRanges();
+  if (++fpsFrames === 30) {
+    const now = performance.now();
+    document.getElementById('fps').textContent = `${Math.round(30000 / (now - fpsAt))} fps`;
+    fpsAt = now;
+    fpsFrames = 0;
+    updateCoverage();
+  }
+  fabricUniforms.uTime.value += dt;
+  motionTime += dt * state.speed;
+
+  const t = motionTime;
+  const m = state.motion;
+  rig.position.y = m === 'idle' ? Math.sin(t * 1.2) * 0.04 : 0;
+  rig.rotation.y = m === 'spin' ? t * (Math.PI * 2 / 8) : m === 'idle' ? Math.sin(t * 0.4) * 0.15 : m === 'look' ? Math.sin(t * 0.5) * 0.6 : 0;
+  rig.rotation.z = m === 'idle' ? Math.sin(t * 0.9) * 0.015 : 0;
+
+  if (particles.visible) {
+    const pos = particles.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) pos.setY(i, (pos.getY(i) + dt * 0.05) % 3.2);
+    pos.needsUpdate = true;
+  }
+
+  const rec = state.recording;
+  if (rec) {
+    const p = Math.min(1, (performance.now() - rec.start) / rec.ms);
+    camera.position.copy(controls.target).add(rec.offset.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), p * Math.PI * 2));
+    camera.lookAt(controls.target);
+    if (p >= 1) {
+      state.recording = null;
+      rec.recorder.stop();
+    }
+  } else if (camTween) {
+    camTween.t = Math.min(1, camTween.t + dt / 0.8);
+    const k = ease(camTween.t);
+    camera.position.lerpVectors(camTween.fromPos, camTween.pos, k);
+    controls.target.lerpVectors(camTween.fromTarget, camTween.target, k);
+    if (camTween.t >= 1) camTween = null;
+  }
+  if (!rec) controls.update();
+  renderer.render(scene, camera);
+});

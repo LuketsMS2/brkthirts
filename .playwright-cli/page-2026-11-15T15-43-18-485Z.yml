@@ -1,0 +1,91 @@
+- generic [ref=e1]:
+  - complementary [ref=e3]:
+    - generic [ref=e4]:
+      - button "Molde de verificação" [active] [ref=e9] [cursor=pointer]
+      - generic [ref=e12]:
+        - generic [ref=e13]:
+          - strong [ref=e14]: Pronto para criar
+          - text: Estúdio de mockup 3D
+        - generic [ref=e15]:
+          - strong [ref=e16]: "5"
+          - text: Moldes
+    - generic [ref=e17]:
+      - paragraph [ref=e18]: Criação
+      - generic [ref=e19]:
+        - button "Tecido NOVO" [ref=e20] [cursor=pointer]:
+          - generic [ref=e23]: Tecido
+          - generic [ref=e24]: NOVO
+        - text: ✓
+      - paragraph [ref=e27]: Cena
+      - button "Movimento" [ref=e29] [cursor=pointer]
+      - button "Câmera" [ref=e36] [cursor=pointer]
+      - button "Cenário" [ref=e43] [cursor=pointer]
+      - paragraph [ref=e49]: Saída
+      - button "Exportar 360°" [ref=e51] [cursor=pointer]:
+        - generic [ref=e54]: Exportar
+        - generic [ref=e55]: 360°
+      - button "Modelo UV" [ref=e59] [cursor=pointer]:
+        - generic [ref=e62]: Modelo
+        - generic [ref=e63]: UV
+    - generic [ref=e66]:
+      - generic [ref=e69]: v 2.0 · Render WebGL
+      - generic [ref=e70]: 50 fps
+  - complementary [ref=e71]:
+    - generic [ref=e76]:
+      - paragraph [ref=e77]: Sempre visível
+      - heading "Arte 2D" [level=2] [ref=e78]
+    - generic [ref=e79]:
+      - generic [ref=e80]:
+        - generic [ref=e82]:
+          - button "Importar imagem" [ref=e83] [cursor=pointer]
+          - button "Cores" [ref=e86] [cursor=pointer]
+        - generic [ref=e89]:
+          - button "↶" [ref=e90] [cursor=pointer]
+          - button "↷" [disabled] [ref=e91]
+          - button "−" [ref=e93] [cursor=pointer]
+          - generic [ref=e94]: 100%
+          - button "+" [ref=e95] [cursor=pointer]
+          - button "⤢" [ref=e96] [cursor=pointer]
+      - generic [ref=e97]:
+        - button "Frente" [ref=e98] [cursor=pointer]
+        - button "Costas" [ref=e99] [cursor=pointer]
+        - button "Manga E" [ref=e100] [cursor=pointer]
+        - button "Manga D" [ref=e101] [cursor=pointer]
+        - button "Gola" [ref=e102] [cursor=pointer]
+      - paragraph [ref=e103]: Clique num molde para selecioná-lo · arraste a arte para mover · roda do mouse sobre a arte muda o tamanho, fora dela dá zoom · arraste o fundo para navegar · Ctrl+V cola no molde selecionado.
+      - generic [ref=e111]:
+        - generic [ref=e112]:
+          - generic [ref=e113]: Modo
+          - combobox "Modo" [ref=e114]:
+            - option "Molde completo (sublimação)" [selected]
+            - option "Estampa localizada"
+        - generic [ref=e115]:
+          - generic [ref=e116]: Tamanho
+          - slider "Tamanho" [ref=e117] [cursor=pointer]: "1"
+          - status [ref=e118]: 32%
+        - generic [ref=e119]:
+          - generic [ref=e120]: Pos. X
+          - slider "Pos. X" [ref=e121] [cursor=pointer]: "0"
+          - status [ref=e122]: 50%
+        - generic [ref=e123]:
+          - generic [ref=e124]: Pos. Y
+          - slider "Pos. Y" [ref=e125] [cursor=pointer]: "0"
+          - status [ref=e126]: 50%
+        - generic [ref=e127]:
+          - generic [ref=e128]: Rotação
+          - slider "Rotação" [ref=e129] [cursor=pointer]: "0"
+          - status [ref=e130]: 50%
+        - generic [ref=e131]:
+          - button "Centralizar" [ref=e132] [cursor=pointer]
+          - button "Preencher" [ref=e133] [cursor=pointer]
+          - button "Duplicar" [ref=e134] [cursor=pointer]
+          - button "Próximo painel" [ref=e135] [cursor=pointer]
+      - heading "Camadas" [level=3] [ref=e104]
+      - list [ref=e107]:
+        - listitem [ref=e136] [cursor=pointer]:
+          - generic [ref=e138]: Verificação Frente
+          - button "↑" [ref=e139]
+          - button "↓" [ref=e140]
+          - button "●" [ref=e141]
+          - button "✕" [ref=e142]
+  - main [ref=e108]

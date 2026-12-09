@@ -1,0 +1,147 @@
+- generic [ref=e1]:
+  - complementary [ref=e3]:
+    - generic [ref=e4]:
+      - button "Molde de verificação" [active] [ref=e9] [cursor=pointer]
+      - generic [ref=e12]:
+        - generic [ref=e13]:
+          - strong [ref=e14]: Pronto para criar
+          - text: Estúdio de mockup 3D
+        - generic [ref=e15]:
+          - strong [ref=e16]: "5"
+          - text: Moldes
+    - generic [ref=e17]:
+      - paragraph [ref=e18]: Criação
+      - button "Cores" [ref=e20] [cursor=pointer]
+      - generic [ref=e26]:
+        - button "Tecido NOVO" [ref=e27] [cursor=pointer]:
+          - generic [ref=e30]: Tecido
+          - generic [ref=e31]: NOVO
+        - text: ✓
+      - paragraph [ref=e34]: Cena
+      - button "Movimento" [ref=e36] [cursor=pointer]
+      - button "Câmera" [ref=e43] [cursor=pointer]
+      - button "Cenário" [ref=e50] [cursor=pointer]
+      - paragraph [ref=e56]: Saída
+      - button "Exportar 360°" [ref=e58] [cursor=pointer]:
+        - generic [ref=e61]: Exportar
+        - generic [ref=e62]: 360°
+      - button "Modelo UV" [ref=e66] [cursor=pointer]:
+        - generic [ref=e69]: Modelo
+        - generic [ref=e70]: UV
+    - generic [ref=e73]:
+      - generic [ref=e76]: v 2.0 · Render WebGL
+      - generic [ref=e77]: 125 fps
+  - complementary [ref=e78]:
+    - generic [ref=e83]:
+      - paragraph [ref=e84]: Sempre visível
+      - heading "Arte 2D" [level=2] [ref=e85]
+    - generic [ref=e86]:
+      - generic [ref=e87]:
+        - button "+ Importar imagem" [ref=e90] [cursor=pointer]
+        - paragraph: Arraste uma imagem para o molde ou clique no molde e importe
+        - generic [ref=e91]:
+          - button "↶" [ref=e92] [cursor=pointer]
+          - button "↷" [disabled] [ref=e93]
+          - button "−" [ref=e95] [cursor=pointer]
+          - generic [ref=e96]: 100%
+          - button "+" [ref=e97] [cursor=pointer]
+          - button "⤢" [ref=e98] [cursor=pointer]
+      - generic [ref=e99]:
+        - button "Frente" [ref=e100] [cursor=pointer]
+        - button "Costas" [ref=e101] [cursor=pointer]
+        - button "Manga E" [ref=e102] [cursor=pointer]
+        - button "Manga D" [ref=e103] [cursor=pointer]
+        - button "Gola" [ref=e104] [cursor=pointer]
+      - generic [ref=e105]:
+        - generic [ref=e106]:
+          - strong [ref=e107]: Mostrar faca de corte
+          - generic [ref=e108]: Linha vermelha = corte. A área escura fica fora da peça.
+        - generic [ref=e109]:
+          - checkbox [checked] [ref=e110]
+          - generic [ref=e111] [cursor=pointer]
+      - paragraph [ref=e112]: Clique num molde para selecioná-lo · arraste a arte para mover · roda do mouse sobre a arte muda o tamanho, fora dela dá zoom · arraste o fundo para navegar · Ctrl+V cola no molde selecionado.
+      - generic [ref=e184]:
+        - generic [ref=e185]:
+          - generic [ref=e186]: Modo
+          - combobox "Modo" [ref=e187]:
+            - option "Molde completo (sublimação)" [selected]
+            - option "Estampa localizada"
+        - generic [ref=e188]:
+          - generic [ref=e189]: Tamanho
+          - slider "Tamanho" [ref=e190] [cursor=pointer]: "1"
+          - status [ref=e191]: 32%
+        - generic [ref=e192]:
+          - generic [ref=e193]: Pos. X
+          - slider "Pos. X" [ref=e194] [cursor=pointer]: "0"
+          - status [ref=e195]: 50%
+        - generic [ref=e196]:
+          - generic [ref=e197]: Pos. Y
+          - slider "Pos. Y" [ref=e198] [cursor=pointer]: "0"
+          - status [ref=e199]: 50%
+        - generic [ref=e200]:
+          - generic [ref=e201]: Rotação
+          - slider "Rotação" [ref=e202] [cursor=pointer]: "0"
+          - status [ref=e203]: 50%
+        - generic [ref=e204]:
+          - button "Centralizar" [ref=e205] [cursor=pointer]
+          - button "Preencher" [ref=e206] [cursor=pointer]
+          - button "Duplicar" [ref=e207] [cursor=pointer]
+          - button "Próximo painel" [ref=e208] [cursor=pointer]
+      - heading "Camadas" [level=3] [ref=e113]
+      - list [ref=e116]:
+        - listitem [ref=e209] [cursor=pointer]:
+          - generic [ref=e211]: Verificação Frente
+          - button "↑" [ref=e212]
+          - button "↓" [ref=e213]
+          - button "●" [ref=e214]
+          - button "✕" [ref=e215]
+  - main [ref=e117]:
+    - generic [ref=e118]:
+      - generic [ref=e123]:
+        - strong [ref=e124]: Master Longa · XTEC Pro
+        - generic [ref=e125]:
+          - generic [ref=e126]: UV 50+
+          - emphasis [ref=e127]: Camisa manga longa com proteção solar
+          - generic [ref=e128]: ·
+          - emphasis [ref=e129]: Arte 2D
+      - generic [ref=e130]:
+        - button "PNG" [ref=e131] [cursor=pointer]
+        - button "Vídeo 360°" [ref=e134] [cursor=pointer]
+        - button "Gerar ensaio" [ref=e137] [cursor=pointer]
+    - generic [ref=e140]:
+      - generic [ref=e141]:
+        - generic [ref=e142]:
+          - generic [ref=e143]: Proteção UV 50+
+          - generic [ref=e146]: Camisa UV
+          - generic [ref=e147]: Master Longa
+          - generic [ref=e148]: XTEC Pro
+        - paragraph [ref=e149]: Envie a arte de cada parte da camisa e veja o resultado em 3D na hora.
+      - generic [ref=e150]:
+        - generic [ref=e151]:
+          - generic [ref=e152]: "1"
+          - generic [ref=e153]: Escolha a parte
+        - generic [ref=e154]:
+          - generic [ref=e155]: "2"
+          - generic [ref=e156]: Envie a imagem
+        - generic [ref=e157]:
+          - generic [ref=e158]: "3"
+          - generic [ref=e159]: Baixe o mockup
+        - generic [ref=e161]:
+          - text: Partes com arte
+          - generic [ref=e162]: 100%
+    - generic [ref=e164]:
+      - generic: Arraste para órbita
+      - generic [ref=e165]:
+        - button "Destaque" [ref=e166] [cursor=pointer]
+        - button "Peito" [ref=e167] [cursor=pointer]
+        - button "Lado" [ref=e168] [cursor=pointer]
+        - button "Costas" [ref=e169] [cursor=pointer]
+        - button "De baixo" [ref=e170] [cursor=pointer]
+        - button "3/4" [ref=e171] [cursor=pointer]
+        - button "3/4 costas" [ref=e172] [cursor=pointer]
+        - button "Detalhe" [ref=e173] [cursor=pointer]
+    - generic [ref=e175]:
+      - generic [ref=e178]:
+        - strong [ref=e179]: Dica rápida
+        - paragraph [ref=e180]: Solte o arquivo do molde (150 dpi) no editor 2D. Ele cai no 3D exatamente onde vai ser costurado.
+      - button "Fechar" [ref=e181] [cursor=pointer]
