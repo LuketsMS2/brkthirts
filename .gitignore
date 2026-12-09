@@ -1,3 +1,5 @@
 *.psd
 *.psd
 mockup3d/dist/models/v01.glb
+node_modules/
+.DS_Store
