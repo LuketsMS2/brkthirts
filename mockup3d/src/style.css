@@ -298,9 +298,9 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 /* Phone: 3D on top, menu below, whole page scrolls. */
 @media (max-width: 760px) {
   html, body { height: auto; }
-  body { display: flex; flex-direction: column; overflow: auto; padding: 8px; gap: 8px; }
+  body { display: flex; flex-direction: column; align-items: stretch; overflow-x: hidden; overflow-y: auto; padding: 8px; gap: 8px; }
   #stage { order: 1; }
-  #artCol { order: 2; overflow: visible; }
+  #artCol { order: 2; overflow: visible; padding: 10px; }
   #nav { order: 3; overflow: visible; }
   .nav-scroll { overflow: visible; }
   #viewport { flex: none; height: 62vh; min-height: 340px; }
@@ -351,3 +351,33 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 /* With the drawer open, the piece tabs sit at its top in five even columns. */
 .edit-drawer .board-seg { position: static; width: auto; max-width: none; margin: 10px 10px 2px; padding: 3px; display: flex; gap: 1px; overflow: visible; background: var(--bg); backdrop-filter: none; }
 .edit-drawer .board-seg button { flex: 1 1 auto; min-width: 0; padding: 6px 3px; font-size: 10.5px; white-space: nowrap; letter-spacing: -0.01em; }
+
+/* Phone: fit the 2D board controls inside a narrow screen. */
+@media (max-width: 760px) {
+  .art-head { padding-bottom: 10px; }
+  .art-head h2 { font-size: 16px; }
+  .board-wrap { height: 68vh; min-height: 420px; }
+  .board-tools { top: 8px; left: 8px; }
+  .board-tools button { width: 32px; height: 32px; }
+  .board-seg { top: 8px; left: 56px; right: 8px; max-width: calc(100% - 64px); margin: 0; }
+  .board-seg button { padding: 6px 8px; font-size: 11px; }
+  .board-bar { left: 8px; right: 8px; bottom: 8px; overflow-x: auto; scrollbar-width: none; }
+  .board-bar::-webkit-scrollbar { display: none; }
+  .board-bar button { flex: none; width: 32px; height: 32px; }
+  .board-bar b { min-width: 40px; }
+  .board-bar i { flex: none; margin: 0 2px; }
+  .board-bar button.txt { width: 32px; padding: 0; font-size: 0; gap: 0; }
+  .board-hint { bottom: 56px; max-width: calc(100% - 24px); white-space: normal; text-align: center; font-size: 11px; }
+  .board-toast { max-width: calc(100% - 24px); white-space: normal; text-align: center; }
+  .edit-drawer { top: 8px; left: 8px; right: 8px; bottom: 56px; width: auto; }
+  .color-pop { left: 52px; width: min(210px, calc(100% - 60px)); }
+  .shortcuts-pop { left: 8px; right: 8px; width: auto; }
+  .piece-menu { max-width: calc(100% - 16px); }
+  .sel-bar { max-width: calc(100% - 16px); }
+  #loader3d { width: min(250px, calc(100% - 32px)); }
+}
+
+/* The board bar never spills out of the board: it scrolls sideways if it must. */
+.board-bar { max-width: calc(100% - 20px); overflow-x: auto; scrollbar-width: none; }
+.board-bar::-webkit-scrollbar { display: none; }
+.board-bar > * { flex-shrink: 0; }
