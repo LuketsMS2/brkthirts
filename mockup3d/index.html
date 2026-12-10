@@ -46,7 +46,7 @@
       </div>
       <div class="status-row">
         <div><strong>Pronto para criar</strong><small>Estúdio de mockup 3D</small></div>
-        <div class="num"><strong>5</strong><small>Moldes</small></div>
+        <div class="num"><strong>6</strong><small>Moldes</small></div>
       </div>
     </div>
 
@@ -82,17 +82,6 @@
         </section>
       </div>
       <div class="acc">
-        <button data-tab="camera"><svg><use href="#i-camera"/></svg><span class="lbl">Câmera</span><svg class="chev"><use href="#i-chev"/></svg></button>
-        <section data-pane="camera" hidden>
-          <h3><svg><use href="#i-camera"/></svg>Enquadramentos</h3>
-          <div class="row" id="presets"></div>
-          <div class="toggle-card">
-            <div><strong>Câmera travada</strong><small>Impede girar a peça com o mouse.</small></div>
-            <label class="switch"><input type="checkbox" id="camLock" /><i></i></label>
-          </div>
-        </section>
-      </div>
-      <div class="acc">
         <button data-tab="scenery"><svg><use href="#i-scene"/></svg><span class="lbl">Cenário</span><svg class="chev"><use href="#i-chev"/></svg></button>
         <section data-pane="scenery" hidden>
           <div class="card">
@@ -109,7 +98,7 @@
           </div>
           <div class="toggle-card">
             <div><strong>Partículas no ar</strong><small>Poeira flutuando em volta da peça.</small></div>
-            <label class="switch"><input type="checkbox" id="particlesOn" /><i></i></label>
+            <label class="switch"><input type="checkbox" id="particlesOn" checked /><i></i></label>
           </div>
           <div class="toggle-card">
             <div><strong>Sombra no chão</strong><small>Sombra suave sob a peça.</small></div>
@@ -276,6 +265,16 @@
       </div>
       <div class="live"><i></i>Arraste para órbita</div>
       <div id="viewPills"></div>
+    </div>
+
+    <!-- Camera framings, right under the 3D view. -->
+    <div class="cam-bar">
+      <span class="cam-title"><svg><use href="#i-camera"/></svg>Câmera</span>
+      <div class="cam-presets" id="presets"></div>
+      <label class="cam-lock" title="Impede girar a peça com o mouse ou o dedo">
+        <span>Travar</span>
+        <span class="switch"><input type="checkbox" id="camLock" /><i></i></span>
+      </label>
     </div>
 
     <div class="toast" id="tip">

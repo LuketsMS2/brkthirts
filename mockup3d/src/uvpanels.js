@@ -7,7 +7,7 @@
 
 import { FIT, lookup } from './unwrap.js';
 
-export const UV_PANEL ={ front: 0, back: 1, sleeveLeft: 2, sleeveRight: 3, collar: 4, solid: 5 };
+export const UV_PANEL = { front: 0, back: 1, sleeveLeft: 2, sleeveRight: 3, collar: 4, solid: 5, inner: 6, thread: 7, collarInner: 8 };
 
 // The collar's UV island is bent differently from the production collar strips, so the
 // collar is unrolled around the neck instead: u from the angle (back center = middle of

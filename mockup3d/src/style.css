@@ -119,6 +119,21 @@ button.grow { flex: 1; white-space: nowrap; }
 #viewPills { position: absolute; top: 14px; right: 14px; z-index: 1; display: flex; flex-direction: column; gap: 3px; padding: 5px; border-radius: 12px; background: rgba(18, 18, 20, .78); border: 1px solid var(--line-2); backdrop-filter: blur(12px); }
 #viewPills button { justify-content: flex-start; background: transparent; border-color: transparent; color: var(--muted); padding: 6px 10px; font-size: 12px; }
 #viewPills button:hover { color: #fff; background: rgba(255, 255, 255, .06); }
+/* Camera framings bar under the 3D view. */
+.cam-bar { display: flex; align-items: center; gap: 10px; align-self: center; max-width: 100%; padding: 6px 6px 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.cam-title { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.cam-title svg { width: 15px; height: 15px; color: var(--accent-2); }
+.cam-presets { flex: 0 1 auto; min-width: 0; display: flex; gap: 3px; overflow-x: auto; scrollbar-width: none; }
+.cam-presets::-webkit-scrollbar { display: none; }
+/* Centered when they fit, scrollable from the first one when they don't. */
+.cam-presets > :first-child { margin-left: auto; }
+.cam-presets > :last-child { margin-right: auto; }
+.cam-presets button { flex: none; padding: 7px 9px; font-size: 12px; white-space: nowrap; background: transparent; border-color: transparent; color: var(--muted); }
+.cam-presets button:hover { color: #fff; background: rgba(255, 255, 255, .06); }
+.cam-presets button.on { color: #fff; }
+.cam-lock { margin: 0; flex: none; gap: 8px; padding: 0 6px 0 10px; border-left: 1px solid var(--line-2); cursor: pointer; }
+.cam-lock > span:first-child { width: auto; font-size: 12px; }
+.cam-lock .switch { display: block; }
 #recBadge { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; background: #c0262d; color: #fff; padding: 7px 14px; border-radius: 999px; font-size: 12px; box-shadow: 0 0 24px rgba(192, 38, 45, .6); }
 .toast { position: absolute; right: 14px; bottom: 14px; z-index: 3; display: flex; gap: 12px; max-width: 330px; padding: 14px; background: var(--card); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .7); animation: rise .5s ease-out; }
 .toast > svg { color: var(--accent-2); margin-top: 1px; }
@@ -304,6 +319,9 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
   #nav { order: 3; overflow: visible; }
   .nav-scroll { overflow: visible; }
   #viewport { flex: none; height: 62vh; min-height: 340px; }
+  .cam-bar { padding: 5px 5px 5px 10px; gap: 6px; }
+  .cam-title { font-size: 0; gap: 0; }
+  .cam-lock { padding-left: 8px; }
   .file-card { flex-wrap: wrap; }
   .actions { width: 100%; }
   .actions button { flex: 1; }
@@ -316,7 +334,7 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 }
 
 /* Piece tabs floating on top of the board, centered in the free area. */
-.board-seg { position: absolute; top: 10px; left: 62px; right: calc(var(--drawer, 0px) + 10px); width: fit-content; max-width: calc(100% - 72px - var(--drawer, 0px)); margin: 0 auto; overflow-x: auto; scrollbar-width: none; z-index: 2; grid-template-columns: repeat(5, auto); background: rgba(18, 18, 20, .88); border-color: var(--line-2); backdrop-filter: blur(10px); }
+.board-seg { position: absolute; top: 10px; left: 62px; right: calc(var(--drawer, 0px) + 10px); width: fit-content; max-width: calc(100% - 72px - var(--drawer, 0px)); margin: 0 auto; overflow-x: auto; scrollbar-width: none; z-index: 2; grid-template-columns: repeat(6, auto); background: rgba(18, 18, 20, .88); border-color: var(--line-2); backdrop-filter: blur(10px); }
 .board-seg button { padding: 6px 11px; white-space: nowrap; }
 
 /* Edit drawer: layer properties and layers, inside the board, with its own scroll. */
@@ -349,7 +367,7 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 }
 
 /* With the drawer open, the piece tabs sit at its top in five even columns. */
-.edit-drawer .board-seg { position: static; width: auto; max-width: none; margin: 10px 10px 2px; padding: 3px; display: flex; gap: 1px; overflow: visible; background: var(--bg); backdrop-filter: none; }
+.edit-drawer .board-seg { position: static; width: auto; max-width: none; margin: 10px 10px 2px; padding: 3px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; overflow: visible; background: var(--bg); backdrop-filter: none; }
 .edit-drawer .board-seg button { flex: 1 1 auto; min-width: 0; padding: 6px 3px; font-size: 10.5px; white-space: nowrap; letter-spacing: -0.01em; }
 
 /* Phone: fit the 2D board controls inside a narrow screen. */
