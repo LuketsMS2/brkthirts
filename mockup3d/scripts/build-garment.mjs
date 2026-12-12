@@ -1,10 +1,10 @@
-// Prepares a CLO 3D export for the studio.
+﻿// Prepares a CLO 3D export for the studio.
 //
 // CLO writes every sewing piece as primitives of one "Cloth" mesh: the outside face, the
 // inside face and (for most pieces) the thin cut edge, all sharing the piece's UV island in
 // one atlas laid out like the flat pattern. This script:
 //   1. names each primitive after its piece and role (pc_front, pc_front_inner,
-//      pc_front_edge, pc_cuff…, pc_zip…, pc_stitch…) so main.js can map it without guessing;
+//      pc_front_edge, pc_cuffâ€¦, pc_zipâ€¦, pc_stitchâ€¦) so main.js can map it without guessing;
 //   2. compresses the file (meshopt);
 //   3. writes src/garment.js: the UV rectangle of each piece (its 2D artboard) and its real
 //      size, so the boards keep the true proportions of the pattern;
@@ -26,8 +26,8 @@ if (!input) throw new Error('Usage: node scripts/build-garment.mjs <in.glb> [out
 
 // Metres of fabric per UV unit in CLO's atlas (measured: 3D area / UV area of the front and
 // back, ~1.62). Only used for the real size of the 150 dpi verification grid.
-const METRES_PER_UV = 1.62;
-const PX150_PER_UV = (METRES_PER_UV / 0.0254) * 150;
+let METRES_PER_UV = 1.62;
+let PX150_PER_UV = (METRES_PER_UV / 0.0254) * 150;
 // Small bleed around each island so edge texels sample inside the artboard.
 const BLEED = 0.003;
 
@@ -69,6 +69,42 @@ function info(prim) {
     out += Math.sign(n[0] * (p[0] - c[0] * 0.5) + n[2] * (p[2] - c[2] * 0.5));
   }
   return { prim, area, c, uv: { u0, u1, v0, v1 }, out: out / nrm.getCount(), mat: prim.getMaterial()?.getName() ?? '', tris: idx.length / 3 };
+}
+
+// Some CLO exports write each piece's UVs in pattern millimetres, centred on the origin, with
+// every piece overlapping the others (and the two cuffs identical). Lay those pieces out in a
+// 0-1 atlas at true scale (v from the top), so the rest of the pipeline sees a normal atlas.
+{
+  const cloth = clothMesh.listPrimitives().filter((p) => !/zipper/i.test(p.getMaterial()?.getName() ?? ''));
+  const all = cloth.map(info);
+  if (all.some((p) => p.uv.u0 < -0.01 || p.uv.u1 > 1.01 || p.uv.v0 < -0.01 || p.uv.v1 > 1.01)) {
+    const gk = (p) => [p.uv.u0, p.uv.u1, p.uv.v0, p.uv.v1].map((x) => x.toFixed(2)).join() + (p.c[0] >= 0 ? '+' : '-');
+    const gs = new Map();
+    for (const p of all) (gs.get(gk(p)) ?? gs.set(gk(p), []).get(gk(p))).push(p);
+    const isl = [...gs.values()].map((list) => ({ list, ...list[0].uv, w: list[0].uv.u1 - list[0].uv.u0, h: list[0].uv.v1 - list[0].uv.v0 }));
+    // Shelf packing in millimetres, tallest first.
+    const GAP = 30, totalArea = isl.reduce((a, b) => a + (b.w + GAP) * (b.h + GAP), 0);
+    const rowW = Math.max(Math.sqrt(totalArea) * 1.15, ...isl.map((i) => i.w + GAP));
+    let x = GAP, y = GAP, rowH = 0, maxW = 0;
+    for (const i of [...isl].sort((a, b) => b.h - a.h)) {
+      if (x + i.w + GAP > rowW) { x = GAP; y += rowH + GAP; rowH = 0; }
+      i.x = x; i.y = y; x += i.w + GAP; rowH = Math.max(rowH, i.h); maxW = Math.max(maxW, x);
+    }
+    const s = 1 / Math.max(maxW, y + rowH + GAP);
+    const done = new Set();
+    for (const i of isl) for (const p of i.list) {
+      const uv = p.prim.getAttribute('TEXCOORD_0');
+      if (done.has(uv)) continue;
+      done.add(uv);
+      const a = uv.getArray().slice();
+      // The pattern v already runs from the top, like the atlas.
+      for (let k = 0; k < a.length; k += 2) { a[k] = (i.x + a[k] - i.u0) * s; a[k + 1] = (i.y + a[k + 1] - i.v0) * s; }
+      uv.setArray(a);
+    }
+    METRES_PER_UV = 0.001 / s;
+    PX150_PER_UV = (METRES_PER_UV / 0.0254) * 150;
+    console.log(`UVs in pattern mm: packed ${isl.length} pieces into a 0-1 atlas (${(1 / s / 10).toFixed(0)} cm across)`);
+  }
 }
 
 const prims = clothMesh.listPrimitives().map(info);
