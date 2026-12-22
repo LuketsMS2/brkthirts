@@ -13,12 +13,10 @@ import { GARMENT_URL, GARMENT_RECTS, GARMENT_SIZES } from './garment.js';
 // made by scripts/build-garment.mjs), so art laid out on the modeler's UV template lands
 // exactly where it does on the garment.
 // "Left"/"right" are the wearer's: Manga E is on the viewer's right in the front view.
-const PART_LABELS = { front: 'Frente', back: 'Costas', sleeve_left: 'Manga E', sleeve_right: 'Manga D', collar: 'Gola' };
-// The collar is one artboard folded in two, like the production collar: the top half is the
-// outside of the collar, the bottom half its inside (each half reads upright on the shirt).
-const COLLAR = GARMENT_SIZES.collar;
-const SIZES = { ...GARMENT_SIZES, collar: { ...COLLAR, h: COLLAR.h * 2, fileH: COLLAR.fileH * 2 } };
-const isCollar = (key) => key === 'collar';
+const PART_LABELS = { front: 'Frente', back: 'Costas', sleeve_left: 'Manga E', sleeve_right: 'Manga D', collar: 'Gola EXT', collar_inner: 'Gola INT' };
+// The outside and the inside of the collar are independent artboards of the same size.
+const SIZES = { ...GARMENT_SIZES, collar_inner: GARMENT_SIZES.collar };
+const isCollar = (key) => key === 'collar' || key === 'collar_inner';
 const PARTS = Object.entries(PART_LABELS).map(([key, label]) => ({ key, label, w: SIZES[key].w, h: SIZES[key].h }));
 // Built-in garment: the CLO export, with every sewing piece named (pc_front, pc_front_inner…).
 // Other GLBs can still be uploaded: UV pieces (uvpanels.js) or calibrated projection (unwrap.js).
@@ -241,6 +239,7 @@ const projUniforms = {
   uSleeveL: { value: parts.sleeve_left.tex },
   uSleeveR: { value: parts.sleeve_right.tex },
   uCollarTex: { value: parts.collar.tex },
+  uCollarInTex: { value: parts.collar_inner.tex },
   uCollarInner: { value: FIT.collarStrip.innerOffset / FIT.collarStrip.h },
   uFabric: { value: new THREE.Color(state.fabricColor) },
   uCollarColor: { value: new THREE.Color(state.collarColor) },
@@ -250,7 +249,7 @@ const projUniforms = {
 };
 // Shared fragment declarations for the printed materials: pattern canvases.
 const PRINT_GLSL = `
-    uniform sampler2D uFront, uBack, uSleeveL, uSleeveR, uCollarTex;
+    uniform sampler2D uFront, uBack, uSleeveL, uSleeveR, uCollarTex, uCollarInTex;
     uniform float uCollarInner, uCuffTop;
     uniform vec3 uFabric, uCuff, uCollarColor;
     varying vec3 vObjPos;
@@ -343,10 +342,11 @@ uvMat.onBeforeCompile = (shader) => {
       tc = mix(tc, vec4(uCuff, 1.0), cuffK);
     }
     else if (panel == ${UV_PANEL.collar}) {
-      // Outside of the collar: the top half of the "Gola" artboard.
+      // In this CLO export the collar's "outer" primitive faces the neck: it shows the
+      // "Gola interna" artboard (and pc_collar_inner, the outside, shows "Gola externa").
       studioKeepBack = true;
       bool outC = any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)));
-      tc = outC ? vec4(uFabric, 1.0) : texture2D(uCollarTex, vec2(pc.x, 0.5 - 0.5 * pc.y));
+      tc = outC ? vec4(uFabric, 1.0) : texture2D(uCollarInTex, pc);
     } else if (panel == ${UV_PANEL.inner}) {
       // Inside face of a piece (CLO models): the inner color, never printed.
       studioKeepBack = true;
@@ -356,11 +356,10 @@ uvMat.onBeforeCompile = (shader) => {
       studioKeepBack = true;
       tc = vec4(uFabric, 1.0);
     } else if (panel == ${UV_PANEL.collarInner}) {
-      // Inside of the collar: the bottom half of the "Gola" artboard (mirrored across in
-      // setAtlasAttributes, so it reads the right way from inside).
+      // The collar's outside face (see above): the "Gola externa" artboard.
       studioKeepBack = true;
       bool outI = any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)));
-      tc = outI ? vec4(uFabric, 1.0) : texture2D(uCollarTex, vec2(pc.x, 1.0 - 0.5 * pc.y));
+      tc = outI ? vec4(uFabric, 1.0) : texture2D(uCollarTex, pc);
     } else {
       // Rib cuffs and zipper: plain black inside and out, never printed or recolored.
       studioKeepBack = true;
@@ -391,8 +390,9 @@ const clampScale = (v) => Math.min(SCALE.max, Math.max(SCALE.min, v));
 // "logo" = placed print. layer.scale multiplies it.
 function layerFit(part, l) {
   const W = part.canvas.width, H = part.canvas.height, img = l.img;
-  // A placed print starts at 40% of the piece (on the collar: 80% of one of its halves).
-  return l.mode === 'cover' ? Math.max(W / img.width, H / img.height) : Math.min(W / img.width, H / img.height) * 0.4;
+  // A placed print starts at 40% of the piece (80% of the thin collar strips).
+  const logo = isCollar(part.key) ? 0.8 : 0.4;
+  return l.mode === 'cover' ? Math.max(W / img.width, H / img.height) : Math.min(W / img.width, H / img.height) * logo;
 }
 
 // Layer transform in canvas pixels. sx/sy stretch the image off its own ratio (side handles).
@@ -548,11 +548,11 @@ function setAtlasAttributes(o) {
     for (let i = 0; i < n; i++) {
       const u = (uv.getX(i) - r.u0) / (r.u1 - r.u0);
       const v = 1 - (uv.getY(i) - r.v0) / (r.v1 - r.v0);
-      // The collar's island lies mirrored in the CLO atlas: flip it across so prints read the
-      // right way (the shader picks the outside or inside half of the "Gola" board).
+      // The collar's island lies mirrored in the CLO atlas, and its two faces are seen from
+      // opposite sides: flip u so prints read the right way on both collar boards.
       const pu = m[1] === 'collar' ? 1 - u : u;
       pc[i * 2] = collarIn ? 1 - pu : pu;
-      pc[i * 2 + 1] = m[1] === 'collar' ? 1 - v : v;
+      pc[i * 2 + 1] = v;
     }
   }
   g.setAttribute('aUvPanel', new THREE.BufferAttribute(panel, 1));
@@ -636,6 +636,8 @@ function setPrintAttributes(geometry) {
 
 // ---------- Camera ----------
 let camTween = null;
+// The turn the user gave the garment by dragging (see turnByHand).
+const spinYaw = { yaw: 0, velocity: 0, from: null };
 
 // Framing that shows the pattern piece being edited ("left"/"right" are the wearer's: the
 // left sleeve is on +x).
@@ -646,6 +648,8 @@ const PANEL_VIEWS = {
   sleeve_right: { dir: [-1, 0.05, 0.25], dist: 1, lift: 0 },
   // The collar strip's middle is the back of the neck: look at it from behind and above.
   collar: { dir: [0.45, 0.4, -1], dist: 0.5, lift: 0.3 },
+  // Its inside is seen over the front of the neck, looking down into the collar.
+  collar_inner: { dir: [0.2, 1.1, 1], dist: 0.5, lift: 0.3 },
 };
 
 function presetPose(name) {
@@ -665,6 +669,8 @@ function goToPreset(name, instant) {
     camera.position.copy(to.pos);
     controls.target.copy(to.target);
     camTween = null;
+    spinYaw.yaw = spinYaw.velocity = 0;
+    spinYaw.from = null;
     return;
   }
   // The camera travels along an arc around the garment (never through it), easing in and out.
@@ -674,6 +680,9 @@ function goToPreset(name, instant) {
   dTheta = Math.atan2(Math.sin(dTheta), Math.cos(dTheta));
   const span = Math.abs(dTheta) + Math.abs(dest.phi - from.phi);
   camTween = { from, dest, dTheta, fromTarget: controls.target.clone(), target: to.target, t: 0, dur: 0.9 + Math.min(0.7, span * 0.25) };
+  // Presets frame the garment from the front: bring the turn the user gave it back home.
+  spinYaw.from = spinYaw.yaw;
+  spinYaw.velocity = 0;
 }
 
 const presetsEl = document.getElementById('presets');
@@ -788,8 +797,7 @@ function defaultMode(part, img) {
 }
 function addLayer(img, name, part = current(), at = null) {
   const mode = defaultMode(part, img);
-  // A print on the collar starts on its outside half.
-  const y = isCollar(part.key) && mode === 'logo' ? 0.25 : 0;
+  const y = 0;
   const layer = { id: nextId++, img, name, mode, scale: 1, x: 0, y, rot: 0, hidden: false };
   if (at) Object.assign(layer, toLayerPos(part, at));
   part.layers.push(layer);
@@ -814,6 +822,7 @@ const CHECK = {
   sleeve_left: { prefix: 'ME', color: '#ffc61a' },
   sleeve_right: { prefix: 'MD', color: '#1ee650' },
   collar: { prefix: 'G', color: '#9a1aff' },
+  collar_inner: { prefix: 'GI', color: '#ff7a1a' },
 };
 
 function makeCheckImage(part) {
@@ -835,15 +844,12 @@ function makeCheckImage(part) {
   // Points: a 5x5 lattice on body pieces; along the middle of the collar strip.
   const cols = [0.15, 0.325, 0.5, 0.675, 0.85];
   const pts = [];
-  const labels = [];
   if (isCollar(part.key)) {
-    // Outside half (G1..) on top, inside half (GI1..) below the fold.
-    for (const u of cols) { pts.push([u, 0.25]); labels.push(`G${labels.length + 1}`); }
-    for (const u of cols) { pts.push([u, 0.75]); labels.push(`GI${labels.length - cols.length + 1}`); }
+    for (const u of cols) pts.push([u, 0.5]);
   } else {
     for (const v of [0.1, 0.3, 0.5, 0.7, 0.9]) for (const u of cols) pts.push([u, v]);
   }
-  const r = Math.min(c.width, c.height) * (isCollar(part.key) ? 0.16 : 0.035);
+  const r = Math.min(c.width, c.height) * (isCollar(part.key) ? 0.3 : 0.035);
   x.textAlign = 'center';
   x.textBaseline = 'middle';
   x.font = `bold ${Math.round(r * 0.9)}px sans-serif`;
@@ -855,7 +861,7 @@ function makeCheckImage(part) {
     x.lineWidth = r * 0.15;
     x.stroke();
     x.fillStyle = '#000';
-    x.fillText(labels[i] ?? `${prefix}${i + 1}`, u * c.width, v * c.height);
+    x.fillText(`${prefix}${i + 1}`, u * c.width, v * c.height);
   });
   return new Promise((resolve) => {
     const img = new Image();
@@ -877,7 +883,7 @@ document.getElementById('checkPattern').onclick = async () => {
 
 // Layers are named after the pattern piece (ESTAMPA_COSTAS, ESTAMPA_MANGA_E…), numbered
 // when a piece gets more than one.
-const LAYER_NAMES = { front: 'FRENTE', back: 'COSTAS', sleeve_left: 'MANGA_E', sleeve_right: 'MANGA_D', collar: 'GOLA' };
+const LAYER_NAMES = { front: 'FRENTE', back: 'COSTAS', sleeve_left: 'MANGA_E', sleeve_right: 'MANGA_D', collar: 'GOLA', collar_inner: 'GOLA_INTERNA' };
 function layerName(part) {
   const base = `ESTAMPA_${LAYER_NAMES[part.key]}`;
   const taken = new Set(part.layers.map((l) => l.name));
@@ -949,13 +955,13 @@ function renderLayers() {
     const li = document.createElement('li');
     li.className = (l.id === part.sel ? 'sel ' : '') + (l.hidden ? 'hidden' : '');
     li.innerHTML = `<img /><span class="name"></span>
-      <button data-a="up" title="Subir">↑</button><button data-a="down" title="Descer">↓</button>
-      <button data-a="hide" title="${l.hidden ? 'Mostrar' : 'Ocultar'}">${l.hidden ? '◌' : '●'}</button>
-      <button data-a="del" title="Excluir">✕</button>`;
+      <button data-a="up" title="Subir"><svg><use href="#i-up"/></svg></button><button data-a="down" title="Descer"><svg><use href="#i-down"/></svg></button>
+      <button data-a="hide" title="${l.hidden ? 'Mostrar' : 'Ocultar'}"><svg><use href="#i-${l.hidden ? 'eyeOff' : 'eye'}"/></svg></button>
+      <button data-a="del" title="Excluir"><svg><use href="#i-x"/></svg></button>`;
     li.querySelector('img').src = l.img.src;
     li.querySelector('.name').textContent = l.name;
     li.onclick = (e) => {
-      const a = e.target.dataset.a;
+      const a = e.target.closest('[data-a]')?.dataset.a;
       const i = part.layers.indexOf(l);
       if (a === 'up' && i < part.layers.length - 1) part.layers.splice(i, 2, part.layers[i + 1], l);
       if (a === 'down' && i > 0) part.layers.splice(i - 1, 2, l, part.layers[i - 1]);
@@ -1133,7 +1139,7 @@ const dprOf = () => editor.width / Math.max(1, editor.clientWidth);
 const BOARD_GAP = 170, BOARD_LABEL = 130;
 const board = (() => {
   // Same arrangement as the modeler's UV template: Manga D under the front, Manga E under the back.
-  const rows = [['collar'], ['front', 'back'], ['sleeve_right', 'sleeve_left']];
+  const rows = [['collar', 'collar_inner'], ['front', 'back'], ['sleeve_right', 'sleeve_left']];
   const k = Object.fromEntries(PARTS.map((p) => [p.key, PHYS[p.key] / PHYS.front]));
   const rowW = (row) => row.reduce((s, key) => s + parts[key].w * k[key], 0) + BOARD_GAP * (row.length - 1);
   const W = Math.max(...rows.map(rowW));
@@ -1210,9 +1216,8 @@ function nearestPiece(b) {
 // Each piece's outline is a vector path in canvas pixels, traced once from its cutting knife
 // (red on black, rasterized from the garment's UV island by scripts/build-garment.mjs). It clips the piece on the board, draws its outline at
 // any zoom and highlights drop targets. Pieces without a knife are rectangles.
-const KNIFE_OF = { front: 'front', back: 'back', sleeve_left: 'sleeve_left', sleeve_right: 'sleeve_right', collar: 'collar' };
+const KNIFE_OF = { front: 'front', back: 'back', sleeve_left: 'sleeve_left', sleeve_right: 'sleeve_right', collar: 'collar', collar_inner: 'collar' };
 const molds = {};
-let showKnife = true;
 for (const p of PARTS) {
   molds[p.key] = new Path2D();
   molds[p.key].rect(0, 0, p.w, p.h);
@@ -1356,16 +1361,9 @@ for (const name of new Set(Object.values(KNIFE_OF))) {
     if (loop.length < 3) return;
     for (const p of PARTS) {
       if (KNIFE_OF[p.key] !== name) continue;
-      if (isCollar(p.key)) {
-        // Folded collar: the knife on the outside half, its mirror (inside face) under the fold.
-        const half = p.h / 2;
-        const mirror = loop.map((q) => ({ x: mask.w - q.x, y: q.y })).reverse();
-        const path = smoothPath(loop, p.w / mask.w, half / mask.h);
-        path.addPath(smoothPath(mirror, p.w / mask.w, half / mask.h), new DOMMatrix([1, 0, 0, 1, 0, half]));
-        molds[p.key] = path;
-      } else {
-        molds[p.key] = smoothPath(loop, p.w / mask.w, p.h / mask.h);
-      }
+      // The inside of the collar is seen from the other side: its outline is the mirror.
+      const pts = p.key === 'collar_inner' ? loop.map((q) => ({ x: mask.w - q.x, y: q.y })).reverse() : loop;
+      molds[p.key] = smoothPath(pts, p.w / mask.w, p.h / mask.h);
     }
     drawEditor();
   };
@@ -1444,7 +1442,7 @@ function paintBoard() {
     }
     ectx.restore();
     ectx.lineWidth = ((active || drop ? 1.6 : 1) * dpr) / k;
-    ectx.strokeStyle = drop ? UI.drop : showKnife && KNIFE_OF[p.key] ? UI.knife : active ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.3)';
+    ectx.strokeStyle = drop ? UI.drop : KNIFE_OF[p.key] ? UI.knife : active ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.3)';
     ectx.stroke(mold);
   }
 
@@ -1494,28 +1492,6 @@ function paintBoard() {
         ectx.fillText(count, x + w + 6 * dpr, y - 7 * dpr);
       }
     }
-  }
-
-  // Collar: dashed fold line between its outside (top) and inside (bottom) halves.
-  {
-    const R = board.rects.collar;
-    const x0 = ox + R.x * s, x1 = x0 + R.w * s, yMid = oy + (R.y + R.h / 2) * s;
-    ectx.save();
-    ectx.strokeStyle = 'rgba(255,255,255,.55)';
-    ectx.lineWidth = dpr;
-    ectx.setLineDash([5 * dpr, 4 * dpr]);
-    ectx.beginPath();
-    ectx.moveTo(x0, yMid);
-    ectx.lineTo(x1, yMid);
-    ectx.stroke();
-    ectx.setLineDash([]);
-    ectx.font = `500 ${Math.round(10 * dpr)}px Geist, sans-serif`;
-    ectx.fillStyle = 'rgba(235,235,240,.6)';
-    ectx.textAlign = 'left';
-    ectx.textBaseline = 'middle';
-    ectx.fillText('Externa', x1 + 6 * dpr, oy + (R.y + R.h / 4) * s);
-    ectx.fillText('Interna', x1 + 6 * dpr, oy + (R.y + (R.h * 3) / 4) * s);
-    ectx.restore();
   }
 
   // 4. Center guides while a dragged layer is snapped to the middle of its piece.
@@ -1989,7 +1965,7 @@ selBar.innerHTML = `
   <button data-a="backward" title="Mandar pra trás">${icon('backward')}</button>
   <span class="sep"></span>
   <button data-a="duplicate" title="Duplicar aqui (Ctrl+D)">${icon('duplicate')}</button>
-  <span class="copy-wrap"><button data-a="copyMenu" title="Copiar para">${icon('copyTo')}<small>▾</small></button><div class="copy-menu" hidden></div></span>
+  <span class="copy-wrap"><button data-a="copyMenu" title="Copiar para">${icon('copyTo')}<svg class="caret"><use href="#i-chev"/></svg></button><div class="copy-menu" hidden></div></span>
   <button data-a="remove" class="danger" title="Excluir (Del)">${icon('remove')}</button>`;
 boardWrap.appendChild(selBar);
 const copyMenu = selBar.querySelector('.copy-menu');
@@ -2174,13 +2150,6 @@ document.getElementById('shortcutsBtn').onclick = (e) => {
   hideMenus();
   shortcutsPop.hidden = !open;
 };
-const knifeBtn = document.getElementById('knifeBtn');
-knifeBtn.classList.toggle('on', showKnife);
-knifeBtn.onclick = () => {
-  showKnife = !showKnife;
-  knifeBtn.classList.toggle('on', showKnife);
-  drawEditor();
-};
 document.addEventListener('pointerdown', (e) => {
   if (!boardWrap.contains(e.target)) hideMenus();
 });
@@ -2298,11 +2267,10 @@ document.getElementById('collarColor').oninput = (e) => {
   plainMat.color.set(e.target.value);
   projUniforms.uCollarColor.value.set(e.target.value);
   redraw(parts.collar);
+  redraw(parts.collar_inner);
 };
 document.getElementById('innerColor').oninput = (e) => fabricUniforms.uInner.value.set(e.target.value);
 
-document.getElementById('motionMode').onchange = (e) => (state.motion = e.target.value);
-document.getElementById('motionSpeed').oninput = (e) => (state.speed = parseFloat(e.target.value));
 
 document.getElementById('bgColor').oninput = (e) => {
   bgColor.set(e.target.value);
@@ -2566,14 +2534,30 @@ function syncRanges() {
 
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const camSph = new THREE.Spherical();
-// Garment motion modes (y as a share of the garment height, angles in radians): a slow
-// breathing, a calm 360° turn and a look around. Small amplitudes keep it gentle.
+// Garment motion modes, as in Subli AI's studio (y as a share of the garment height, angles
+// in radians): breathing, a 360° turn every 5 s and a look around.
 const MOTIONS = {
   static: () => ({ y: 0, rx: 0, ry: 0, rz: 0 }),
-  idle: (t) => ({ y: Math.sin(t * 1.2) * 0.008, rx: 0, ry: Math.sin(t * 0.4) * 0.08, rz: Math.sin(t * 0.9) * 0.012 }),
-  spin: (t) => ({ y: Math.sin(t) * 0.006, rx: 0, ry: t * ((Math.PI * 2) / 8), rz: 0 }),
-  look: (t) => ({ y: 0, rx: Math.sin(t * 0.4) * 0.04, ry: Math.sin(t * 0.5) * 0.5, rz: 0 }),
+  idle: (t) => ({ y: Math.sin(t * 1.2) * 0.01, rx: 0, ry: Math.sin(t * 0.4) * 0.08, rz: Math.sin(t * 0.9) * 0.015 }),
+  spin: (t) => ({ y: Math.sin(t) * 0.008, rx: 0, ry: t * ((Math.PI * 2) / 5), rz: 0 }),
+  look: (t) => ({ y: 0, rx: Math.sin(t * 0.4) * 0.05, ry: Math.sin(t * 0.6) * 0.6, rz: 0 }),
 };
+// Turning by hand (Subli's drag model): a horizontal drag turns the garment, not the camera. The turn follows the finger with a smoothed velocity and keeps
+// coasting after release, slowing down by 1.8/s until it stops.
+const SPIN = { smoothing: 0.35, decayPerS: 1.8, stopVelocity: 0.04, maxVelocity: 12 };
+let motionYaw = 0;
+function turnByHand(delta, dt, dragging) {
+  const s = spinYaw;
+  if (dragging) {
+    const v = dt > 0 ? THREE.MathUtils.clamp(delta / dt, -SPIN.maxVelocity, SPIN.maxVelocity) : s.velocity;
+    s.yaw += delta;
+    s.velocity += (v - s.velocity) * SPIN.smoothing;
+  } else {
+    const v = s.velocity * Math.exp(-SPIN.decayPerS * dt);
+    s.velocity = Math.abs(v) < SPIN.stopVelocity ? 0 : v;
+    s.yaw += s.velocity * dt;
+  }
+}
 const clock = new THREE.Clock();
 let motionTime = 0;
 let fpsFrames = 0, fpsAt = performance.now();
@@ -2585,10 +2569,11 @@ function advanceScene(dt) {
   // Garment motion, eased towards its target so changing modes never jumps.
   const pose = MOTIONS[state.motion](motionTime);
   const blend = 1 - Math.exp(-dt * 3);
-  const dYaw = Math.atan2(Math.sin(pose.ry - rig.rotation.y), Math.cos(pose.ry - rig.rotation.y));
+  const dYaw = Math.atan2(Math.sin(pose.ry - motionYaw), Math.cos(pose.ry - motionYaw));
   rig.position.y += (pose.y * modelHeight - rig.position.y) * blend;
   rig.rotation.x += (pose.rx - rig.rotation.x) * blend;
-  rig.rotation.y += state.motion === 'spin' && Math.abs(dYaw) < 0.5 ? dYaw : dYaw * blend;
+  motionYaw += state.motion === 'spin' && Math.abs(dYaw) < 0.5 ? dYaw : dYaw * blend;
+  rig.rotation.y = motionYaw + spinYaw.yaw;
   rig.rotation.z += (pose.rz - rig.rotation.z) * blend;
   rig.updateMatrixWorld();
 
@@ -2623,9 +2608,29 @@ function tick() {
       c.from.theta + c.dTheta * k,
     );
     camera.position.setFromSpherical(camSph).add(controls.target);
-    if (c.t >= 1) camTween = null;
+    // The hand-given turn eases back to the front with the camera (ease-out, as Subli).
+    if (spinYaw.from !== null) spinYaw.yaw = spinYaw.from * (1 - c.t) ** 3;
+    if (c.t >= 1) {
+      camTween = null;
+      spinYaw.from = null;
+    }
   }
+  // OrbitControls turns the camera; take its horizontal part back and give it to the
+  // garment instead, so dragging spins the shirt.
+  const thetaBefore = camSph.setFromVector3(camera.position.clone().sub(controls.target)).theta;
   controls.update();
+  if (!camTween) {
+    const off = camera.position.clone().sub(controls.target);
+    const delta = Math.atan2(Math.sin(camSph.setFromVector3(off).theta - thetaBefore), Math.cos(camSph.theta - thetaBefore));
+    const dragging = controls._pointers.length > 0;
+    if (delta || dragging) {
+      off.applyAxisAngle(THREE.Object3D.DEFAULT_UP, -delta);
+      camera.position.copy(controls.target).add(off);
+      camera.lookAt(controls.target);
+    }
+    // Moving the camera to the left turns the garment the other way round.
+    turnByHand(dragging ? -delta : 0, dt, dragging);
+  }
   renderer.render(scene, camera);
 }
 renderer.setAnimationLoop(tick);

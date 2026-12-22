@@ -557,3 +557,91 @@ input[type=range]::-moz-range-thumb { background: #fff; border: 0; }
 .layer-list li.sel { background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .22); }
 .layer-list li img { border-radius: 10px; }
 .pane-icon { color: var(--accent); background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .14); border-radius: 12px; }
+
+/* Cenário stays unfolded: its title is a plain header, not a toggle. */
+#nav .acc.pinned > button { cursor: default; pointer-events: none; }
+
+/* =====================================================================================
+   Matte finish: the glass is toned down. Surfaces are flat dark greys with no sheen or
+   glow; the only detail left is a thin light edge on the boxes' borders.
+   ===================================================================================== */
+:root {
+  --glass: rgba(20, 20, 22, .72);
+  --glass-solid: rgba(24, 24, 26, .94);
+  --glass-shadow: 0 24px 48px -28px rgba(0, 0, 0, .7);
+  --blur: blur(18px);
+}
+body::before { background: linear-gradient(var(--bg-angle), #17161a 0%, #0d0d0e 40%, #0a0a0b 60%, #141518 100%); }
+body::after { opacity: .35; }
+
+/* Box edges: a faint border, a touch lighter at the top-left corner. */
+#nav, #artCol, #viewport, .cam-bar { border-color: rgba(255, 255, 255, .06); }
+#nav::after, #artCol::after, #viewport::after, .cam-bar::after {
+  background: linear-gradient(135deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .03) 30%, rgba(255, 255, 255, 0) 60%, rgba(255, 255, 255, .05));
+}
+#viewport { background: var(--glass); }
+.board-tools, .board-bar, .board-seg, .board-hint, .board-toast, .sel-bar, .edit-drawer, .color-pop, .piece-menu,
+.shortcuts-pop, .copy-menu, #loader3d, .toast {
+  border-color: rgba(255, 255, 255, .08); box-shadow: 0 16px 36px -20px rgba(0, 0, 0, .8);
+}
+.edit-drawer { background: var(--glass-solid); }
+
+/* No sheen or glow on controls. */
+button { background: rgba(255, 255, 255, .04); border-color: rgba(255, 255, 255, .08); }
+button:hover { background: rgba(255, 255, 255, .07); border-color: rgba(255, 255, 255, .14); }
+button.on, .seg button.on, .cam-presets button.on, .board-tools button.on, .board-bar button.on,
+#nav .acc > button.on, .options button.on {
+  background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .16); box-shadow: none;
+}
+button.accent { background: #e7e3dc; border-color: #e7e3dc; box-shadow: none; }
+button.accent:hover { background: #f1eee8; }
+.status-card, .card, .toggle-card, .options button { background: rgba(255, 255, 255, .025); border-color: rgba(255, 255, 255, .07); }
+.acc.open { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.logo { background: #d9d5ce; box-shadow: none; }
+.pane-icon, .badge, .badge.upd { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .1); }
+input[type=range] { background: linear-gradient(90deg, #cfcac2 0, #cfcac2 var(--p, 50%), rgba(255, 255, 255, .08) var(--p, 50%)); }
+input[type=range]::-webkit-slider-thumb { box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.switch input:checked + i { background: #d9d5ce; border-color: #d9d5ce; }
+.rec-progress i { background: #cfcac2; }
+#recBadge { box-shadow: none; }
+.board-wrap { background: rgba(6, 6, 8, .5) radial-gradient(rgba(255, 255, 255, .05) 1px, transparent 1px) 0 0 / 22px 22px; }
+.layer-list li.sel { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .16); }
+
+/* =====================================================================================
+   Icons: one line family (1.5 stroke) with a soft tinted fill. Menu items carry their icon
+   in a small rounded tile, so every section reads at a glance.
+   ===================================================================================== */
+svg { stroke-width: 1.5; }
+.sel-bar svg { stroke-width: 1.6; }
+
+#nav .acc > button > svg:first-child {
+  box-sizing: content-box; width: 16px; height: 16px; padding: 6px; border-radius: 10px;
+  color: #c9c5be; background: rgba(255, 255, 255, .035); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .07);
+  transition: color .15s, background .15s, box-shadow .15s;
+}
+#nav .acc > button:hover > svg:first-child { color: #fff; background: rgba(255, 255, 255, .06); }
+#nav .acc > button.on > svg:first-child { color: #141414; background: #e7e3dc; box-shadow: none; }
+#nav .acc > button { gap: 11px; padding: 7px 10px 7px 7px; }
+
+.logo svg { width: 22px; height: 22px; }
+.logo { color: #141414; }
+
+/* Board tool column and bottom bar: crisp 18/16 px icons. */
+.board-tools button svg { width: 18px; height: 18px; }
+.board-bar button svg { width: 16px; height: 16px; }
+.board-bar #zoomIn svg, .board-bar #zoomOut svg { width: 14px; height: 14px; }
+
+/* Pane header icon. */
+.pane-icon svg { width: 18px; height: 18px; }
+
+/* Layer rows: small icon buttons instead of text glyphs. */
+.layer-list li button svg { width: 14px; height: 14px; }
+.layer-list li button[data-a=del]:hover { color: #ff8a80; }
+.sel-bar .copy-wrap button .caret { width: 10px; height: 10px; margin-left: -2px; }
+
+/* Section titles and the camera bar use the same quiet grey for icons. */
+h3 svg, .cam-title svg, .nav-foot svg { color: #bdb8b0; }
+.layer-list li button { width: 22px; height: 22px; flex-shrink: 0; }
+.drawer-body .layer-list li { gap: 4px; }
+.layer-list li img { flex-shrink: 0; }
+.layer-list { grid-template-columns: minmax(0, 1fr); }
