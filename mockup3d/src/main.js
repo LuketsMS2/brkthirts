@@ -4,19 +4,21 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import JSZip from 'jszip';
+import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { computePrintCoords, FIT } from './unwrap.js';
 import { computeUvPanels, UV_PANEL } from './uvpanels.js';
 import { FABRIC_LABELS, weaveTile, tileFromImage } from './fabrics.js';
 import { GARMENT_URL, GARMENT_RECTS, GARMENT_SIZES } from './garment.js';
-import { setSwayWeights, createSway } from './sway.js';
 // Canvas per pattern piece: the piece's UV island in the modeler's CLO atlas (garment.js,
 // made by scripts/build-garment.mjs), so art laid out on the modeler's UV template lands
 // exactly where it does on the garment.
 // "Left"/"right" are the wearer's: Manga E is on the viewer's right in the front view.
-const PART_LABELS = { front: 'Frente', back: 'Costas', sleeve_left: 'Manga E', sleeve_right: 'Manga D', collar: 'Gola externa', collar_inner: 'Gola interna' };
-// The collar's inside face is its own artboard, the same size as the outside one.
-const SIZES = { ...GARMENT_SIZES, collar_inner: GARMENT_SIZES.collar };
-const isCollar = (key) => key === 'collar' || key === 'collar_inner';
+const PART_LABELS = { front: 'Frente', back: 'Costas', sleeve_left: 'Manga E', sleeve_right: 'Manga D', collar: 'Gola' };
+// The collar is one artboard folded in two, like the production collar: the top half is the
+// outside of the collar, the bottom half its inside (each half reads upright on the shirt).
+const COLLAR = GARMENT_SIZES.collar;
+const SIZES = { ...GARMENT_SIZES, collar: { ...COLLAR, h: COLLAR.h * 2, fileH: COLLAR.fileH * 2 } };
+const isCollar = (key) => key === 'collar';
 const PARTS = Object.entries(PART_LABELS).map(([key, label]) => ({ key, label, w: SIZES[key].w, h: SIZES[key].h }));
 // Built-in garment: the CLO export, with every sewing piece named (pc_front, pc_front_inner…).
 // Other GLBs can still be uploaded: UV pieces (uvpanels.js) or calibrated projection (unwrap.js).
@@ -54,9 +56,13 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const bgColor = new THREE.Color('#121214');
+// On screen the garment floats over the page's glass background (no scene background) until
+// a background color or image is picked; photos and videos always get a solid background.
+const bgColor = new THREE.Color('#111113');
 let bgImage = null;
-scene.background = bgColor;
+let customBg = false;
+scene.background = null;
+const exportBackground = () => bgImage ?? bgColor;
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
@@ -170,40 +176,20 @@ const state = {
 };
 const parts = {};
 
-// Shared by every fabric material: cloth sway in the vertex shader (sway.js) and inner color
-// on back faces. Prints are sampled from the undisplaced mesh, so they stay glued to the cloth.
+// Shared by every fabric material: the inner color on back faces.
 const fabricUniforms = {
-  uTime: { value: 0 },
-  uSway: { value: 0.35 }, // amount, 0..1 (read by the springs, not the shader)
-  uSwayBody: { value: new THREE.Vector3() },
-  uSwaySleeveL: { value: new THREE.Vector3() },
-  uSwaySleeveR: { value: new THREE.Vector3() },
-  uSwayRipple: { value: 0 },
-  uSwayAxis: { value: new THREE.Vector2() },
   uInner: { value: new THREE.Color('#dcdad6') },
 };
-const sway = createSway(fabricUniforms);
 
 function patchFabric(shader, projectBody) {
   Object.assign(shader.uniforms, fabricUniforms);
   shader.vertexShader = `
-    uniform float uTime, uSwayRipple;
-    uniform vec3 uSwayBody, uSwaySleeveL, uSwaySleeveR;
-    uniform vec2 uSwayAxis;
-    attribute vec2 aSway;
     varying vec3 vObjPos;
     varying vec3 vObjNormal;
   ` + shader.vertexShader.replace('#include <begin_vertex>', `
     #include <begin_vertex>
     vObjPos = position;
     vObjNormal = normal;
-    // aSway = (looseness 0..1, region: 0 body, 1 left sleeve, 2 right sleeve).
-    vec3 swayOff = aSway.y < 0.5 ? uSwayBody : (aSway.y < 1.5 ? uSwaySleeveL : uSwaySleeveR);
-    // Slow waves around the garment so the hem folds softly instead of moving as a block.
-    float wave = sin(position.x * 9.0 + position.z * 6.0 - uTime * 1.6) * 0.6 + sin(position.z * 11.0 - position.x * 5.0 - uTime * 1.1 + 1.7) * 0.4;
-    vec2 radial = position.xz - uSwayAxis;
-    radial /= max(length(radial), 1e-4);
-    transformed += aSway.x * (swayOff * (1.0 + 0.35 * wave) + vec3(radial.x, 0.0, radial.y) * uSwayRipple * wave);
   `);
   shader.fragmentShader = `
     uniform vec3 uInner;
@@ -255,7 +241,6 @@ const projUniforms = {
   uSleeveL: { value: parts.sleeve_left.tex },
   uSleeveR: { value: parts.sleeve_right.tex },
   uCollarTex: { value: parts.collar.tex },
-  uCollarInTex: { value: parts.collar_inner.tex },
   uCollarInner: { value: FIT.collarStrip.innerOffset / FIT.collarStrip.h },
   uFabric: { value: new THREE.Color(state.fabricColor) },
   uCollarColor: { value: new THREE.Color(state.collarColor) },
@@ -265,7 +250,7 @@ const projUniforms = {
 };
 // Shared fragment declarations for the printed materials: pattern canvases.
 const PRINT_GLSL = `
-    uniform sampler2D uFront, uBack, uSleeveL, uSleeveR, uCollarTex, uCollarInTex;
+    uniform sampler2D uFront, uBack, uSleeveL, uSleeveR, uCollarTex;
     uniform float uCollarInner, uCuffTop;
     uniform vec3 uFabric, uCuff, uCollarColor;
     varying vec3 vObjPos;
@@ -358,12 +343,10 @@ uvMat.onBeforeCompile = (shader) => {
       tc = mix(tc, vec4(uCuff, 1.0), cuffK);
     }
     else if (panel == ${UV_PANEL.collar}) {
-      // uvpanels.js already puts the inner wall on the inner strip; a single-layer collar
-      // seen from inside (back faces) switches to the inner strip here.
+      // Outside of the collar: the top half of the "Gola" artboard.
       studioKeepBack = true;
-      if (!gl_FrontFacing && pc.y > 0.5) pc.y -= uCollarInner;
-      tc = texture2D(uCollarTex, pc);
-      if (any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)))) tc = vec4(uFabric, 1.0);
+      bool outC = any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)));
+      tc = outC ? vec4(uFabric, 1.0) : texture2D(uCollarTex, vec2(pc.x, 0.5 - 0.5 * pc.y));
     } else if (panel == ${UV_PANEL.inner}) {
       // Inside face of a piece (CLO models): the inner color, never printed.
       studioKeepBack = true;
@@ -373,9 +356,11 @@ uvMat.onBeforeCompile = (shader) => {
       studioKeepBack = true;
       tc = vec4(uFabric, 1.0);
     } else if (panel == ${UV_PANEL.collarInner}) {
-      // Inside face of the collar: its own artboard ("Gola interna"), mirrored in setAtlasAttributes.
+      // Inside of the collar: the bottom half of the "Gola" artboard (mirrored across in
+      // setAtlasAttributes, so it reads the right way from inside).
       studioKeepBack = true;
-      tc = texture2D(uCollarInTex, pc);
+      bool outI = any(lessThan(pc, vec2(0.0))) || any(greaterThan(pc, vec2(1.0)));
+      tc = outI ? vec4(uFabric, 1.0) : texture2D(uCollarTex, vec2(pc.x, 1.0 - 0.5 * pc.y));
     } else {
       // Rib cuffs and zipper: plain black inside and out, never printed or recolored.
       studioKeepBack = true;
@@ -406,9 +391,8 @@ const clampScale = (v) => Math.min(SCALE.max, Math.max(SCALE.min, v));
 // "logo" = placed print. layer.scale multiplies it.
 function layerFit(part, l) {
   const W = part.canvas.width, H = part.canvas.height, img = l.img;
-  // A print on the collar strip starts at 80% of its height (40% of the piece elsewhere).
-  const logo = isCollar(part.key) ? 0.8 : 0.4;
-  return l.mode === 'cover' ? Math.max(W / img.width, H / img.height) : Math.min(W / img.width, H / img.height) * logo;
+  // A placed print starts at 40% of the piece (on the collar: 80% of one of its halves).
+  return l.mode === 'cover' ? Math.max(W / img.width, H / img.height) : Math.min(W / img.width, H / img.height) * 0.4;
 }
 
 // Layer transform in canvas pixels. sx/sy stretch the image off its own ratio (side handles).
@@ -482,7 +466,7 @@ function setModel(root, name) {
   model.traverse((o) => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true;
-    // The projection and sway work in mesh space, so bake the node transform
+    // The projection works in mesh space, so bake the node transform
     // (Z-up rotation, and the dequantization scale/offset of meshopt-compressed files)
     // into float geometry.
     for (const name of ['position', 'normal']) {
@@ -534,10 +518,6 @@ function setModel(root, name) {
       }
     }
   });
-  // Cloth sway: looseness per vertex (mesh space) and the springs' reference points.
-  const swayRig = setSwayWeights(model, atlas);
-  fabricUniforms.uSwayAxis.value.copy(swayRig.axis);
-  sway.reset(swayRig.refs);
   // The CLO cuffs are their own pieces, so no cuff line cuts the sleeves.
   if (atlas) projUniforms.uCuffTop.value = -1e6;
   rig.add(model);
@@ -567,8 +547,12 @@ function setAtlasAttributes(o) {
   if (r && uv) {
     for (let i = 0; i < n; i++) {
       const u = (uv.getX(i) - r.u0) / (r.u1 - r.u0);
-      pc[i * 2] = collarIn ? 1 - u : u;
-      pc[i * 2 + 1] = 1 - (uv.getY(i) - r.v0) / (r.v1 - r.v0);
+      const v = 1 - (uv.getY(i) - r.v0) / (r.v1 - r.v0);
+      // The collar's island lies mirrored in the CLO atlas: flip it across so prints read the
+      // right way (the shader picks the outside or inside half of the "Gola" board).
+      const pu = m[1] === 'collar' ? 1 - u : u;
+      pc[i * 2] = collarIn ? 1 - pu : pu;
+      pc[i * 2 + 1] = m[1] === 'collar' ? 1 - v : v;
     }
   }
   g.setAttribute('aUvPanel', new THREE.BufferAttribute(panel, 1));
@@ -642,15 +626,6 @@ function loadModel(url, name = url, onDone) {
 }
 loadModel(DEFAULT_MODEL);
 
-document.getElementById('glbInput').addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const url = URL.createObjectURL(file);
-  loadModel(url, file.name, () => URL.revokeObjectURL(url));
-});
-const modelPick = document.getElementById('modelPick');
-for (const [key, m] of Object.entries(MODELS)) modelPick.add(new Option(m.label, key, false, m.url === DEFAULT_MODEL));
-modelPick.onchange = () => loadModel(MODELS[modelPick.value].url);
 function setPrintAttributes(geometry) {
   const p = computePrintCoords(geometry);
   geometry.setAttribute('aTorso', new THREE.BufferAttribute(p.torso, 4));
@@ -658,12 +633,6 @@ function setPrintAttributes(geometry) {
   geometry.setAttribute('aCollar', new THREE.BufferAttribute(p.collar, 2));
   geometry.setAttribute('aSeam', new THREE.BufferAttribute(p.seam, 1));
 }
-
-// Moves the side seam (front/back split) and re-runs the unwrap.
-document.getElementById('sideSeam').onchange = (e) => {
-  FIT.sideSeam = parseFloat(e.target.value);
-  for (const o of projectedMeshes) setPrintAttributes(o.geometry);
-};
 
 // ---------- Camera ----------
 let camTween = null;
@@ -677,8 +646,6 @@ const PANEL_VIEWS = {
   sleeve_right: { dir: [-1, 0.05, 0.25], dist: 1, lift: 0 },
   // The collar strip's middle is the back of the neck: look at it from behind and above.
   collar: { dir: [0.45, 0.4, -1], dist: 0.5, lift: 0.3 },
-  // Its inside face is seen over the front of the neck, looking down into the collar.
-  collar_inner: { dir: [0.2, 1.1, 1], dist: 0.5, lift: 0.3 },
 };
 
 function presetPose(name) {
@@ -820,7 +787,10 @@ function defaultMode(part, img) {
   return isCollar(part.key) && !strip ? 'logo' : 'cover';
 }
 function addLayer(img, name, part = current(), at = null) {
-  const layer = { id: nextId++, img, name, mode: defaultMode(part, img), scale: 1, x: 0, y: 0, rot: 0, hidden: false };
+  const mode = defaultMode(part, img);
+  // A print on the collar starts on its outside half.
+  const y = isCollar(part.key) && mode === 'logo' ? 0.25 : 0;
+  const layer = { id: nextId++, img, name, mode, scale: 1, x: 0, y, rot: 0, hidden: false };
   if (at) Object.assign(layer, toLayerPos(part, at));
   part.layers.push(layer);
   selectLayer(part.key, layer.id);
@@ -844,7 +814,6 @@ const CHECK = {
   sleeve_left: { prefix: 'ME', color: '#ffc61a' },
   sleeve_right: { prefix: 'MD', color: '#1ee650' },
   collar: { prefix: 'G', color: '#9a1aff' },
-  collar_inner: { prefix: 'GI', color: '#ff7a1a' },
 };
 
 function makeCheckImage(part) {
@@ -866,12 +835,15 @@ function makeCheckImage(part) {
   // Points: a 5x5 lattice on body pieces; along the middle of the collar strip.
   const cols = [0.15, 0.325, 0.5, 0.675, 0.85];
   const pts = [];
+  const labels = [];
   if (isCollar(part.key)) {
-    for (const u of cols) pts.push([u, 0.5]);
+    // Outside half (G1..) on top, inside half (GI1..) below the fold.
+    for (const u of cols) { pts.push([u, 0.25]); labels.push(`G${labels.length + 1}`); }
+    for (const u of cols) { pts.push([u, 0.75]); labels.push(`GI${labels.length - cols.length + 1}`); }
   } else {
     for (const v of [0.1, 0.3, 0.5, 0.7, 0.9]) for (const u of cols) pts.push([u, v]);
   }
-  const r = Math.min(c.width, c.height) * (isCollar(part.key) ? 0.3 : 0.035);
+  const r = Math.min(c.width, c.height) * (isCollar(part.key) ? 0.16 : 0.035);
   x.textAlign = 'center';
   x.textBaseline = 'middle';
   x.font = `bold ${Math.round(r * 0.9)}px sans-serif`;
@@ -883,7 +855,7 @@ function makeCheckImage(part) {
     x.lineWidth = r * 0.15;
     x.stroke();
     x.fillStyle = '#000';
-    x.fillText(`${prefix}${i + 1}`, u * c.width, v * c.height);
+    x.fillText(labels[i] ?? `${prefix}${i + 1}`, u * c.width, v * c.height);
   });
   return new Promise((resolve) => {
     const img = new Image();
@@ -905,7 +877,7 @@ document.getElementById('checkPattern').onclick = async () => {
 
 // Layers are named after the pattern piece (ESTAMPA_COSTAS, ESTAMPA_MANGA_E…), numbered
 // when a piece gets more than one.
-const LAYER_NAMES = { front: 'FRENTE', back: 'COSTAS', sleeve_left: 'MANGA_E', sleeve_right: 'MANGA_D', collar: 'GOLA', collar_inner: 'GOLA_INTERNA' };
+const LAYER_NAMES = { front: 'FRENTE', back: 'COSTAS', sleeve_left: 'MANGA_E', sleeve_right: 'MANGA_D', collar: 'GOLA' };
 function layerName(part) {
   const base = `ESTAMPA_${LAYER_NAMES[part.key]}`;
   const taken = new Set(part.layers.map((l) => l.name));
@@ -1161,8 +1133,7 @@ const dprOf = () => editor.width / Math.max(1, editor.clientWidth);
 const BOARD_GAP = 170, BOARD_LABEL = 130;
 const board = (() => {
   // Same arrangement as the modeler's UV template: Manga D under the front, Manga E under the back.
-  // The inside of the collar sits next to the outside one.
-  const rows = [['collar', 'collar_inner'], ['front', 'back'], ['sleeve_right', 'sleeve_left']];
+  const rows = [['collar'], ['front', 'back'], ['sleeve_right', 'sleeve_left']];
   const k = Object.fromEntries(PARTS.map((p) => [p.key, PHYS[p.key] / PHYS.front]));
   const rowW = (row) => row.reduce((s, key) => s + parts[key].w * k[key], 0) + BOARD_GAP * (row.length - 1);
   const W = Math.max(...rows.map(rowW));
@@ -1187,17 +1158,19 @@ const ZOOM = { min: 0.3, max: 8, step: 1.25 };
 // by the piece tabs on top and the edit drawer on the right (when open).
 const editDrawer = document.getElementById('editDrawer');
 const TOP_INSET = 52; // CSS px under the piece tabs
+const LEFT_INSET = 52; // CSS px right of the tool column
 function boardInsets() {
   const dpr = dprOf();
   const right = editDrawer.hidden ? 0 : editDrawer.offsetWidth + 20;
-  return { top: TOP_INSET * dpr, right: right * dpr };
+  // The tool column on the left covers ~52 CSS px: keep the sheet (collar labels) clear of it.
+  return { top: TOP_INSET * dpr, right: right * dpr, left: LEFT_INSET * dpr };
 }
 function editorFit() {
   const ins = boardInsets();
-  const aw = Math.max(1, editor.width - ins.right), ah = Math.max(1, editor.height - ins.top);
+  const aw = Math.max(1, editor.width - ins.right - ins.left), ah = Math.max(1, editor.height - ins.top);
   const fit = Math.min(aw / board.W, ah / board.H) * 0.92;
   const s = fit * view.zoom;
-  return { s, ox: (aw - board.W * s) / 2 + view.px, oy: ins.top + (ah - board.H * s) / 2 + view.py };
+  return { s, ox: ins.left + (aw - board.W * s) / 2 + view.px, oy: ins.top + (ah - board.H * s) / 2 + view.py };
 }
 // Screen transform of a piece: canvas pixel (x, y) -> (ox + x * k, oy + y * k).
 function pieceScreen(key) {
@@ -1237,9 +1210,7 @@ function nearestPiece(b) {
 // Each piece's outline is a vector path in canvas pixels, traced once from its cutting knife
 // (red on black, rasterized from the garment's UV island by scripts/build-garment.mjs). It clips the piece on the board, draws its outline at
 // any zoom and highlights drop targets. Pieces without a knife are rectangles.
-const KNIFE_OF = { front: 'front', back: 'back', sleeve_left: 'sleeve_left', sleeve_right: 'sleeve_right', collar: 'collar', collar_inner: 'collar' };
-// The inside face is seen from the other side, so its outline is the mirror of the knife.
-const KNIFE_MIRROR = new Set(['collar_inner']);
+const KNIFE_OF = { front: 'front', back: 'back', sleeve_left: 'sleeve_left', sleeve_right: 'sleeve_right', collar: 'collar' };
 const molds = {};
 let showKnife = true;
 for (const p of PARTS) {
@@ -1385,8 +1356,16 @@ for (const name of new Set(Object.values(KNIFE_OF))) {
     if (loop.length < 3) return;
     for (const p of PARTS) {
       if (KNIFE_OF[p.key] !== name) continue;
-      const pts = KNIFE_MIRROR.has(p.key) ? loop.map((q) => ({ x: mask.w - q.x, y: q.y })).reverse() : loop;
-      molds[p.key] = smoothPath(pts, p.w / mask.w, p.h / mask.h);
+      if (isCollar(p.key)) {
+        // Folded collar: the knife on the outside half, its mirror (inside face) under the fold.
+        const half = p.h / 2;
+        const mirror = loop.map((q) => ({ x: mask.w - q.x, y: q.y })).reverse();
+        const path = smoothPath(loop, p.w / mask.w, half / mask.h);
+        path.addPath(smoothPath(mirror, p.w / mask.w, half / mask.h), new DOMMatrix([1, 0, 0, 1, 0, half]));
+        molds[p.key] = path;
+      } else {
+        molds[p.key] = smoothPath(loop, p.w / mask.w, p.h / mask.h);
+      }
     }
     drawEditor();
   };
@@ -1395,7 +1374,7 @@ for (const name of new Set(Object.values(KNIFE_OF))) {
 
 // ---------- Board drawing ----------
 const UI = {
-  accent: '#8b84ff', guide: '#ff4fd8', drop: '#fa8072', knife: '#ff3b3b',
+  accent: '#ffffff', guide: '#ff4fd8', drop: '#fa8072', knife: '#ff3b3b',
   ghost: 0.28, rotStem: 28, handle: 10, snap: 7,
   touch: { mouse: 10, touch: 18 }, // grab tolerance in CSS pixels
 };
@@ -1515,6 +1494,28 @@ function paintBoard() {
         ectx.fillText(count, x + w + 6 * dpr, y - 7 * dpr);
       }
     }
+  }
+
+  // Collar: dashed fold line between its outside (top) and inside (bottom) halves.
+  {
+    const R = board.rects.collar;
+    const x0 = ox + R.x * s, x1 = x0 + R.w * s, yMid = oy + (R.y + R.h / 2) * s;
+    ectx.save();
+    ectx.strokeStyle = 'rgba(255,255,255,.55)';
+    ectx.lineWidth = dpr;
+    ectx.setLineDash([5 * dpr, 4 * dpr]);
+    ectx.beginPath();
+    ectx.moveTo(x0, yMid);
+    ectx.lineTo(x1, yMid);
+    ectx.stroke();
+    ectx.setLineDash([]);
+    ectx.font = `500 ${Math.round(10 * dpr)}px Geist, sans-serif`;
+    ectx.fillStyle = 'rgba(235,235,240,.6)';
+    ectx.textAlign = 'left';
+    ectx.textBaseline = 'middle';
+    ectx.fillText('Externa', x1 + 6 * dpr, oy + (R.y + R.h / 4) * s);
+    ectx.fillText('Interna', x1 + 6 * dpr, oy + (R.y + (R.h * 3) / 4) * s);
+    ectx.restore();
   }
 
   // 4. Center guides while a dragged layer is snapped to the middle of its piece.
@@ -2214,8 +2215,8 @@ document.getElementById('editClose').onclick = () => setDrawer(false);
 
 // ---------- Fabric texture ----------
 // The weave is a tiled normal map on the printed materials (mesh UVs, repeated `repeat`
-// times); "Padrão" keeps each model's own relief.
-const fabric = { name: 'padrao', amount: 0.6, repeat: 40, custom: null };
+// times); "Padrão" keeps each model's own relief. The studio opens on cotton jersey.
+const fabric = { name: 'algodao', amount: 0.6, repeat: 40, custom: null };
 
 // setModel stores each material's own relief in userData.defaultRelief before calling this.
 function applyFabric() {
@@ -2297,15 +2298,17 @@ document.getElementById('collarColor').oninput = (e) => {
   plainMat.color.set(e.target.value);
   projUniforms.uCollarColor.value.set(e.target.value);
   redraw(parts.collar);
-  redraw(parts.collar_inner);
 };
 document.getElementById('innerColor').oninput = (e) => fabricUniforms.uInner.value.set(e.target.value);
 
 document.getElementById('motionMode').onchange = (e) => (state.motion = e.target.value);
 document.getElementById('motionSpeed').oninput = (e) => (state.speed = parseFloat(e.target.value));
-document.getElementById('sway').oninput = (e) => (fabricUniforms.uSway.value = parseFloat(e.target.value));
 
-document.getElementById('bgColor').oninput = (e) => bgColor.set(e.target.value);
+document.getElementById('bgColor').oninput = (e) => {
+  bgColor.set(e.target.value);
+  customBg = true;
+  if (!bgImage) scene.background = bgColor;
+};
 const bgImageInput = document.getElementById('bgImageInput');
 document.getElementById('bgImageBtn').onclick = () => bgImageInput.click();
 bgImageInput.onchange = () => {
@@ -2322,7 +2325,7 @@ bgImageInput.onchange = () => {
 document.getElementById('bgImageClear').onclick = () => {
   bgImage?.dispose();
   bgImage = null;
-  scene.background = bgColor;
+  scene.background = customBg ? bgColor : null;
 };
 document.getElementById('lightsOn').onchange = (e) => [key, rim, hemi].forEach((l) => (l.visible = e.target.checked));
 document.getElementById('particlesOn').onchange = (e) => (particles.visible = e.target.checked);
@@ -2344,7 +2347,7 @@ function download(blob, name) {
 async function renderFrame(w, h, transparent) {
   flushBakes();
   const bg = scene.background;
-  if (transparent) scene.background = null;
+  scene.background = transparent ? null : exportBackground();
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
@@ -2386,41 +2389,117 @@ document.getElementById('photoshoot').onclick = async () => {
 const recSeconds = document.getElementById('recSeconds');
 recSeconds.oninput = () => (document.getElementById('recSecondsOut').textContent = `${recSeconds.value}s`);
 
-// 360° turntable: the camera orbits the target once while MediaRecorder captures the canvas.
-document.getElementById('record').onclick = () => {
+// 360° turntable as an MP4 (H.264) of at most ~4-5 MB. Every frame is rendered and encoded
+// one by one (WebCodecs + mp4-muxer), so the video is smooth whatever the machine's frame
+// rate, and the bitrate is set from the duration so the file lands near VIDEO_TARGET_BYTES.
+const VIDEO_FPS = 30;
+const VIDEO_TARGET_BYTES = 4.2e6, VIDEO_MAX_BYTES = 5e6, VIDEO_MAX_BITRATE = 6e6;
+const recStatusEl = document.getElementById('recStatus');
+const recProgress = document.getElementById('recProgress');
+const setRecStatus = (t) => (recStatusEl.textContent = t);
+const nextFrame = () => new Promise((r) => setTimeout(r, 0));
+
+// First H.264 profile the browser can encode at this size (High, Main, then Baseline).
+async function videoConfig(w, h, bitrate) {
+  for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42002a']) {
+    for (const bitrateMode of ['constant', 'variable']) {
+      const config = { codec, width: w, height: h, bitrate, bitrateMode, framerate: VIDEO_FPS, latencyMode: 'quality', avc: { format: 'avc' } };
+      try {
+        if ((await VideoEncoder.isConfigSupported(config)).supported) return config;
+      } catch { /* try the next one */ }
+    }
+  }
+  return null;
+}
+
+// Renders and encodes the full turn; returns the MP4 bytes.
+async function encodeTurntable(w, h, seconds, bitrate, onProgress) {
+  const config = await videoConfig(w, h, Math.round(bitrate));
+  if (!config) throw new Error('codec');
+  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: w, height: h, frameRate: VIDEO_FPS }, fastStart: 'in-memory' });
+  let failure = null;
+  const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => (failure = e) });
+  encoder.configure(config);
+
+  const frames = Math.round(seconds * VIDEO_FPS);
+  const target = controls.target.clone();
+  const offset = camera.position.clone().sub(target);
+  const up = new THREE.Vector3(0, 1, 0);
+  const liveBackground = scene.background;
+  scene.background = exportBackground();
+  for (let i = 0; i < frames && !failure; i++) {
+    // Full turn that starts and ends softly, coming 3.5% closer halfway round.
+    const k = easeInOut(i / frames);
+    const off = offset.clone().applyAxisAngle(up, k * Math.PI * 2);
+    camera.position.copy(target).add(off.multiplyScalar(1 - Math.sin(k * Math.PI) * 0.035));
+    camera.lookAt(target);
+    advanceScene(1 / VIDEO_FPS);
+    flushBakes();
+    renderer.render(scene, camera);
+    const frame = new VideoFrame(renderer.domElement, { timestamp: Math.round((i * 1e6) / VIDEO_FPS), duration: Math.round(1e6 / VIDEO_FPS) });
+    encoder.encode(frame, { keyFrame: i % (VIDEO_FPS * 2) === 0 });
+    frame.close();
+    while (encoder.encodeQueueSize > 4) await nextFrame();
+    if (i % 6 === 0) {
+      onProgress(i / frames);
+      await nextFrame();
+    }
+  }
+  scene.background = liveBackground;
+  if (failure) throw failure;
+  await encoder.flush();
+  encoder.close();
+  muxer.finalize();
+  // Leave the camera where the turn started.
+  camera.position.copy(target).add(offset);
+  camera.lookAt(target);
+  return muxer.target.buffer;
+}
+
+document.getElementById('record').onclick = async () => {
   if (state.recording) return;
-  const mime = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9', 'video/webm'].find((m) => window.MediaRecorder?.isTypeSupported(m));
-  if (!mime) return setStatus('Este navegador não grava vídeo (MP4 nem WebM).');
-  const [w, h] = VIDEO_FORMATS[formatSel.value];
+  if (!window.VideoEncoder) return setRecStatus('Este navegador não grava MP4. Use Chrome, Edge ou Safari atualizados.');
+  const seconds = Number(recSeconds.value);
+  const [w, h] = VIDEO_FORMATS[document.getElementById('recFormat').value];
+  const btn = document.getElementById('record');
+  state.recording = true;
+  btn.disabled = true;
+  controls.enabled = false;
+  camTween = null;
+  renderer.setAnimationLoop(null);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-
-  const offset = camera.position.clone().sub(controls.target);
-  const chunks = [];
-  const recorder = new MediaRecorder(renderer.domElement.captureStream(30), { mimeType: mime, videoBitsPerSecond: 8e6 });
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  recorder.onstop = () => {
-    download(new Blob(chunks, { type: mime }), `mockup-360.${mime.includes('mp4') ? 'mp4' : 'webm'}`);
+  document.getElementById('recBadge').hidden = false;
+  recProgress.hidden = false;
+  const progress = (pass) => (p) => {
+    recProgress.style.setProperty('--p', `${Math.round(p * 100)}%`);
+    setRecStatus(`${pass}… ${Math.round(p * 100)}%`);
+  };
+  try {
+    let bitrate = Math.min(VIDEO_MAX_BITRATE, (VIDEO_TARGET_BYTES * 8) / seconds);
+    let mp4 = await encodeTurntable(w, h, seconds, bitrate, progress('Gravando'));
+    // Encoders may overshoot the bitrate a little: one more pass, scaled down, if it passed 5 MB.
+    if (mp4.byteLength > VIDEO_MAX_BYTES) {
+      bitrate *= (VIDEO_TARGET_BYTES / mp4.byteLength) * 0.95;
+      mp4 = await encodeTurntable(w, h, seconds, bitrate, progress('Ajustando o tamanho'));
+    }
+    download(new Blob([mp4], { type: 'video/mp4' }), 'mockup-360.mp4');
+    setRecStatus(`Vídeo pronto: ${(mp4.byteLength / 1e6).toFixed(1)} MB, ${w}×${h}, ${seconds}s.`);
+  } catch (e) {
+    console.error(e);
+    setRecStatus('Não foi possível gravar o vídeo neste navegador.');
+  } finally {
+    state.recording = false;
+    btn.disabled = false;
     controls.enabled = !document.getElementById('camLock').checked;
     document.getElementById('recBadge').hidden = true;
-    setStatus('Vídeo pronto.');
+    recProgress.hidden = true;
     resize();
-  };
-  const rec = { start: performance.now(), ms: recSeconds.value * 1000, offset, recorder };
-  state.recording = rec;
-  // Hidden tabs pause animation frames; never leave the recorder running forever.
-  setTimeout(() => {
-    if (state.recording !== rec) return;
-    state.recording = null;
-    recorder.stop();
-  }, rec.ms + 3000);
-  controls.enabled = false;
-  camTween = null;
-  document.getElementById('recBadge').hidden = false;
-  setStatus('Gravando…');
-  recorder.start();
+    clock.getDelta();
+    renderer.setAnimationLoop(tick);
+  }
 };
 
 // ---------- Tabs ----------
@@ -2499,7 +2578,28 @@ const clock = new THREE.Clock();
 let motionTime = 0;
 let fpsFrames = 0, fpsAt = performance.now();
 
-renderer.setAnimationLoop(() => {
+// Garment motion and floating particles, one step of dt seconds (also used frame by frame
+// by the 360° video).
+function advanceScene(dt) {
+  motionTime += dt * state.speed;
+  // Garment motion, eased towards its target so changing modes never jumps.
+  const pose = MOTIONS[state.motion](motionTime);
+  const blend = 1 - Math.exp(-dt * 3);
+  const dYaw = Math.atan2(Math.sin(pose.ry - rig.rotation.y), Math.cos(pose.ry - rig.rotation.y));
+  rig.position.y += (pose.y * modelHeight - rig.position.y) * blend;
+  rig.rotation.x += (pose.rx - rig.rotation.x) * blend;
+  rig.rotation.y += state.motion === 'spin' && Math.abs(dYaw) < 0.5 ? dYaw : dYaw * blend;
+  rig.rotation.z += (pose.rz - rig.rotation.z) * blend;
+  rig.updateMatrixWorld();
+
+  if (particles.visible) {
+    const pos = particles.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) pos.setY(i, (pos.getY(i) + dt * 0.05) % 3.2);
+    pos.needsUpdate = true;
+  }
+}
+
+function tick() {
   const dt = Math.min(clock.getDelta(), 0.1);
   flushBakes();
   syncRanges();
@@ -2510,39 +2610,9 @@ renderer.setAnimationLoop(() => {
     fpsFrames = 0;
     updateCoverage();
   }
-  fabricUniforms.uTime.value += dt;
-  motionTime += dt * state.speed;
+  advanceScene(dt);
 
-  // Garment motion, eased towards its target so changing modes never jumps.
-  const pose = MOTIONS[state.motion](motionTime);
-  const blend = 1 - Math.exp(-dt * 3);
-  const dYaw = Math.atan2(Math.sin(pose.ry - rig.rotation.y), Math.cos(pose.ry - rig.rotation.y));
-  rig.position.y += (pose.y * modelHeight - rig.position.y) * blend;
-  rig.rotation.x += (pose.rx - rig.rotation.x) * blend;
-  rig.rotation.y += state.motion === 'spin' && Math.abs(dYaw) < 0.5 ? dYaw : dYaw * blend;
-  rig.rotation.z += (pose.rz - rig.rotation.z) * blend;
-  rig.updateMatrixWorld();
-  if (model) sway.update(dt, fabricUniforms.uSway.value, rig.matrixWorld, model.scale.x);
-
-  if (particles.visible) {
-    const pos = particles.geometry.attributes.position;
-    for (let i = 0; i < pos.count; i++) pos.setY(i, (pos.getY(i) + dt * 0.05) % 3.2);
-    pos.needsUpdate = true;
-  }
-
-  const rec = state.recording;
-  if (rec) {
-    const p = Math.min(1, (performance.now() - rec.start) / rec.ms);
-    // Full turn that starts and ends softly, coming 3.5% closer halfway round.
-    const k = easeInOut(p);
-    const off = rec.offset.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), k * Math.PI * 2);
-    camera.position.copy(controls.target).add(off.multiplyScalar(1 - Math.sin(k * Math.PI) * 0.035));
-    camera.lookAt(controls.target);
-    if (p >= 1) {
-      state.recording = null;
-      rec.recorder.stop();
-    }
-  } else if (camTween) {
+  if (camTween) {
     const c = camTween;
     c.t = Math.min(1, c.t + dt / c.dur);
     const k = easeInOut(c.t);
@@ -2555,6 +2625,7 @@ renderer.setAnimationLoop(() => {
     camera.position.setFromSpherical(camSph).add(controls.target);
     if (c.t >= 1) camTween = null;
   }
-  if (!rec) controls.update();
+  controls.update();
   renderer.render(scene, camera);
-});
+}
+renderer.setAnimationLoop(tick);
